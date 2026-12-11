@@ -45,7 +45,12 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     idt.breakpoint.set_handler_fn(breakpoint_handler);
     idt.page_fault.set_handler_fn(page_fault_handler);
     idt.general_protection_fault.set_handler_fn(general_protection_handler);
-    idt.double_fault.set_handler_fn(double_fault_handler);
+    // SAFETY: the IST index refers to a stack set up in gdt.rs, which is
+    // loaded before this IDT.
+    unsafe {
+        idt.double_fault.set_handler_fn(double_fault_handler)
+            .set_stack_index(crate::gdt::DOUBLE_FAULT_IST_INDEX);
+    }
     // Hardware interrupts
     idt[TIMER_VECTOR].set_handler_fn(timer_handler);
     idt[KEYBOARD_VECTOR].set_handler_fn(keyboard_handler);

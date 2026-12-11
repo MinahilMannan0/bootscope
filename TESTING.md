@@ -5,6 +5,10 @@ Before submission, run every test again from a clean build and tick the last col
 
 **Clean build:** `cargo clean` then `cargo run`.
 
+**Automatic boot test:** `cargo run -- --boot-test` boots QEMU without a window, waits until the
+kernel prints `BOOTSCOPE READY` on the serial port, and fails on a panic or after 120 seconds.
+GitHub Actions runs it on every push (`.github/workflows/boot-test.yml`).
+
 ## Build and boot
 
 | # | Test | Expected result | Result |
@@ -76,6 +80,7 @@ Before submission, run every test again from a clean build and tick the last col
 | I1 | `trap` | Breakpoint handled, kernel continues, count increases | ☐ |
 | I2 | `crash` (without `yes`) | Warning only, nothing happens | ☐ |
 | I3 | `crash yes` | Red KERNEL PANIC screen with PAGE FAULT and address | ☐ |
+| I4 | `crash stack` | KERNEL PANIC screen with DOUBLE FAULT (VM does not reset) | ☐ |
 
 ## Security demo
 

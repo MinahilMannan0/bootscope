@@ -1,23 +1,110 @@
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
-fn main() {
+/// The kernel prints this on the serial port once the shell is ready.
+const READY_MARKER: &str = "BOOTSCOPE READY";
+/// How long `--boot-test` waits for the marker before failing.
+const BOOT_TEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn main() -> ExitCode {
     let bios_path = env!("BIOS_PATH");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |name: &str| args.iter().any(|arg| arg == name);
+
     println!("Booting BootScope from: {bios_path}");
-    println!("Known-good kernel hash (computed on Windows): {}", env!("KERNEL_HASH"));
+    println!("Known-good kernel hash (computed at build time): {}", env!("KERNEL_HASH"));
     println!("Kernel file size: {} bytes", env!("KERNEL_SIZE"));
 
     let mut qemu = Command::new("qemu-system-x86_64");
     qemu.arg("-drive")
         .arg(format!("format=raw,file={bios_path}"))
-        // Give the virtual clock chip your local Windows time instead of UTC.
+        // Give the virtual clock chip your local time instead of UTC.
         .arg("-rtc")
         .arg("base=localtime");
 
+    // `cargo run -- --boot-test`: boot without a window, wait until the kernel
+    // reports that the shell is ready, then stop. Used by CI.
+    if flag("--boot-test") {
+        return boot_test(qemu);
+    }
+
+    // `cargo run -- --headless`: no window, serial log in this terminal.
+    if flag("--headless") {
+        qemu.args(["-display", "none", "-serial", "stdio"]);
+    } else {
+        // Serial log goes to this terminal while the QEMU window is open.
+        qemu.args(["-serial", "stdio"]);
+    }
+
     // `cargo run -- --fullscreen` starts QEMU in full screen (for presenting).
     // Press Ctrl+Alt+F to leave full screen.
-    if std::env::args().any(|arg| arg == "--fullscreen") {
+    if flag("--fullscreen") {
         qemu.arg("-full-screen");
     }
 
-    qemu.status().expect("could not start QEMU");
+    match qemu.status() {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("could not start QEMU: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn boot_test(mut qemu: Command) -> ExitCode {
+    qemu.args(["-display", "none", "-serial", "stdio", "-no-reboot"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    let mut child = match qemu.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("could not start QEMU: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // Read serial lines on a thread so we can apply a timeout.
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let deadline = std::time::Instant::now() + BOOT_TEST_TIMEOUT;
+    let result = loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(line) => {
+                let line = line.trim_end();
+                println!("serial | {line}");
+                if line.contains(READY_MARKER) {
+                    break Ok(());
+                }
+                if line.contains("KERNEL PANIC") {
+                    break Err("kernel panicked during boot");
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => break Err("timed out waiting for the shell"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Err("QEMU exited before the shell was ready"),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+
+    match result {
+        Ok(()) => {
+            println!("BOOT TEST PASSED");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("BOOT TEST FAILED: {reason}");
+            ExitCode::FAILURE
+        }
+    }
 }

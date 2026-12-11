@@ -258,7 +258,7 @@ fn cmd_help(console: &mut Console) {
             ("time / uptime", "Clock time / time since boot"),
             ("integrity", "Kernel integrity check (educational demo)"),
             ("irq", "Interrupt statistics"),
-            ("trap / crash yes", "Exception demos: breakpoint / page fault"),
+            ("trap / crash yes|stack", "Exception demos: breakpoint / page / double fault"),
         ]),
         ("Files", &[
             ("ls", "List files"),
@@ -362,16 +362,32 @@ fn cmd_trap(console: &mut Console) {
         "Breakpoint exception (int3) handled by the IDT - kernel continued ({before} -> {after})"));
 }
 
-/// Read from an unmapped address on purpose: page fault -> panic screen.
+/// Crash on purpose to show the exception handlers:
+/// `crash yes`   - read an unmapped address: page fault -> panic screen.
+/// `crash stack` - endless recursion overflows the kernel stack: the page
+///                 fault cannot be delivered, so the CPU raises a double fault,
+///                 which runs on its own IST stack (see gdt.rs).
 fn cmd_crash(console: &mut Console, args: &str) {
+    if args == "stack" {
+        overflow_stack(0);
+        return;
+    }
     if args != "yes" {
-        error(console, format_args!("This stops BootScope with a page fault. Type 'crash yes' to confirm."));
+        error(console, format_args!(
+            "This stops BootScope. Type 'crash yes' (page fault) or 'crash stack' (double fault)."));
         return;
     }
     // SAFETY: not safe at all - deliberately touching unmapped memory to show
     // how the CPU reports a page fault. The handler stops the kernel.
     let value = unsafe { core::ptr::read_volatile(0xdead_beef_000 as *const u64) };
     let _ = writeln!(console, "unexpected: read {value}");
+}
+
+/// Recurse forever; `black_box` stops the compiler turning this into a loop.
+#[allow(unconditional_recursion)]
+fn overflow_stack(depth: u64) -> u64 {
+    let buffer = core::hint::black_box([depth; 64]);
+    overflow_stack(depth + 1) + buffer[0]
 }
 
 fn cmd_integrity(console: &mut Console, info: &SystemInfo, args: &str) {

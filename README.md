@@ -29,7 +29,7 @@ Version: **0.4.0**
 | Group | Commands |
 |---|---|
 | General | `help`, `about`, `version`, `echo <text>`, `clear`, `history` |
-| System | `info`, `mem`, `time`, `uptime`, `integrity` (`integrity simulate`), `irq`, `trap`, `crash yes` |
+| System | `info`, `mem`, `time`, `uptime`, `integrity` (`integrity simulate`), `irq`, `trap`, `crash yes`, `crash stack` |
 | Files | `ls`, `cat <file>`, `touch <file>`, `write <file> <text>`, `append <file> <text>`, `rm <file>` |
 | Tasks | `ps`, `spawn <primes/clock/cursor>`, `kill <pid>` |
 | Power | `reboot`, `shutdown` |
@@ -53,6 +53,9 @@ cargo run
 
 - Click inside the QEMU window to type. Press **Ctrl+Alt+G** to release the mouse.
 - Full screen for presentations: `cargo run -- --fullscreen` (leave with **Ctrl+Alt+F**).
+- No window, serial log in the terminal: `cargo run -- --headless`.
+- Automatic boot test (used by CI): `cargo run -- --boot-test`.
+- The kernel's serial log (COM1) is printed in the terminal while QEMU runs.
 
 ## Demo sequence
 

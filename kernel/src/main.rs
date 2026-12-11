@@ -9,6 +9,7 @@ extern crate alloc;
 mod allocator;
 mod console;
 mod fs;
+mod gdt;
 mod integrity;
 mod interrupts;
 mod keyboard;
@@ -16,6 +17,7 @@ mod panic_screen;
 mod port;
 mod power;
 mod rtc;
+mod serial;
 mod shell;
 mod statusbar;
 mod sysinfo;
@@ -85,6 +87,7 @@ impl BootLog {
         let _ = write!(console, "] ");
         console.set_color(Color::TEXT);
         let _ = writeln!(console, "{message}");
+        serial_println!("[{label}] {message}");
         self.step += 1;
         statusbar::draw_boot(console, self.step, BOOT_STEPS);
         pause();
@@ -102,6 +105,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     let kernel_len = boot_info.kernel_len;
     let physical_memory_offset = boot_info.physical_memory_offset.as_ref().copied();
     let rsdp_addr = boot_info.rsdp_addr.as_ref().copied();
+
+    // Serial first, so even an early failure leaves a trace on the host.
+    serial::init();
+    serial_println!("BootScope v{OS_VERSION} starting");
+
+    // Our own GDT and TSS: gives the double fault handler a safe stack.
+    gdt::init();
 
     // Without a framebuffer we have no screen, so we stop.
     let Some(framebuffer) = boot_info.framebuffer.as_mut() else {
@@ -128,10 +138,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     log.ok(&mut console, format_args!("Console initialized ({} x {} framebuffer)",
         fb_info.width, fb_info.height));
 
-    // 3: interrupts - from here on the timer ticks and keys arrive by IRQ.
+    // 3: interrupts (the IDT uses the TSS stack loaded above) - from here on the timer ticks and keys arrive by IRQ.
     interrupts::init();
     log.ok(&mut console, format_args!(
-        "Interrupts enabled: IDT loaded, PIC remapped (IRQ 0-15 -> 32-47), timer {} Hz",
+        "Interrupts enabled: GDT/TSS + IDT loaded, PIC remapped (IRQ 0-15 -> 32-47), timer {} Hz",
         interrupts::TIMER_HZ));
 
     // 4: clock
@@ -205,6 +215,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     console.set_color(Color::ACCENT);
     let _ = writeln!(console, "\n  Welcome to BootScope! Type 'help' to see the commands.\n");
     shell.prompt(&mut console);
+    // Automated boot tests wait for this exact line on the serial port.
+    serial_println!("BOOTSCOPE READY");
 
     // Main loop: handle queued key presses, give every task a turn, then sleep
     // until the next interrupt - unless a task (like `primes`) needs the CPU.
@@ -245,6 +257,10 @@ fn halt_forever() -> ! {
 /// Called on any unrecoverable error: show the panic screen, then stop.
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+    serial::print_unlocked(format_args!("\nKERNEL PANIC: {}\n", info.message()));
+    if let Some(location) = info.location() {
+        serial::print_unlocked(format_args!("at {}:{}\n", location.file(), location.line()));
+    }
     panic_screen::show(info);
     halt_forever();
 }

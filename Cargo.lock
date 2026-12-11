@@ -80,7 +80,7 @@ checksum = "49f4c2ef60a76c1858ef43c30b6b95c2f5ee4d7c4f9bc47409c3a8dc8910adb9"
 
 [[package]]
 name = "bootscope"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bootloader",
  "kernel",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bootloader_api",
  "linked_list_allocator",
