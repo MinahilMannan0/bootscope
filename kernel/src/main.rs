@@ -7,19 +7,30 @@
 extern crate alloc;
 
 mod allocator;
+mod ata;
 mod console;
 mod fs;
+mod gui;
+mod hostlink;
+mod gdt;
 mod integrity;
 mod interrupts;
 mod keyboard;
+mod memory;
+mod mouse;
 mod panic_screen;
 mod port;
 mod power;
+mod process;
 mod rtc;
+mod serial;
 mod shell;
+mod shell_ext;
 mod statusbar;
+mod storage;
 mod sysinfo;
 mod task;
+mod thread;
 
 use alloc::boxed::Box;
 use bootloader_api::config::{BootloaderConfig, Mapping};
@@ -45,7 +56,7 @@ const BANNER: &str = r#"
 "#;
 
 /// Number of boot steps, for the progress bar.
-const BOOT_STEPS: usize = 11;
+const BOOT_STEPS: usize = 15;
 /// Pause after each boot step, in timer ticks (1 tick = 10 ms), so people can
 /// read the boot log. Increase for a slower boot animation.
 const BOOT_PAUSE_TICKS: u64 = 15;
@@ -103,6 +114,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     let physical_memory_offset = boot_info.physical_memory_offset.as_ref().copied();
     let rsdp_addr = boot_info.rsdp_addr.as_ref().copied();
 
+    // Serial first, so even an early failure leaves a trace on the host.
+    serial::init();
+    serial_println!("BootScope v{OS_VERSION} starting");
+
+    // Our own GDT and TSS: gives the double fault handler a safe stack.
+    gdt::init();
+
     // Without a framebuffer we have no screen, so we stop.
     let Some(framebuffer) = boot_info.framebuffer.as_mut() else {
         halt_forever();
@@ -128,10 +146,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     log.ok(&mut console, format_args!("Console initialized ({} x {} framebuffer)",
         fb_info.width, fb_info.height));
 
-    // 3: interrupts - from here on the timer ticks and keys arrive by IRQ.
+    // 3: interrupts (the IDT uses the TSS stack loaded above) - from here on
+    // the timer ticks and keys arrive by IRQ. The boot code becomes thread 0
+    // first, because the timer interrupt now switches threads.
+    thread::init();
     interrupts::init();
     log.ok(&mut console, format_args!(
-        "Interrupts enabled: IDT loaded, PIC remapped (IRQ 0-15 -> 32-47), timer {} Hz",
+        "Interrupts enabled: GDT/TSS + IDT loaded, PIC remapped (IRQ 0-15 -> 32-47), timer {} Hz",
         interrupts::TIMER_HZ));
 
     // 4: clock
@@ -168,8 +189,20 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // 6: heap - everything after this may use Vec, String and Box.
     match allocator::init(&info) {
-        Some((start, size)) => log.ok(&mut console, format_args!(
-            "Heap allocator ready: {} MiB at physical address {:#x}", size / (1024 * 1024), start)),
+        Some((start, size)) => {
+            log.ok(&mut console, format_args!(
+                "Heap allocator ready: {} MiB at physical address {:#x}", size / (1024 * 1024), start));
+            // Physical frames outside the heap go to the paging code.
+            memory::init(memory_regions, physical_memory_offset.unwrap_or(0), (start, start + size));
+            let frames = memory::with(|m| m.frames.total());
+            log.ok(&mut console, format_args!(
+                "Paging ready: frame allocator with {} free 4 KiB frames, page-table mapper", frames));
+            match process::init() {
+                Some(index) => log.ok(&mut console, format_args!(
+                    "User mode ready: ring 3 segments, int 0x80 system calls, user space at L4 slot {index}")),
+                None => log.fail(&mut console, format_args!("User mode unavailable: no free L4 slot")),
+            }
+        }
         None => {
             log.fail(&mut console, format_args!("Heap could not be set up - system halted"));
             halt_forever();
@@ -187,8 +220,32 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     }
 
     // 8: file system
-    let mut shell = Shell::new(fs::RamFs::new());
-    log.ok(&mut console, format_args!("RAM file system mounted ({} file)", shell.file_count()));
+    // 8: disk and file system - files are loaded from the data disk if one
+    // is attached, otherwise we start with a fresh file system in RAM.
+    let fs = match storage::init() {
+        Some((model, bytes)) => {
+            log.ok(&mut console, format_args!("ATA data disk found: '{model}', {} MiB (PIO, primary slave)",
+                bytes / (1024 * 1024)));
+            match storage::load() {
+                Some(fs) => {
+                    log.ok(&mut console, format_args!("File system loaded from disk ({} entries)", fs.files().len()));
+                    fs
+                }
+                None => {
+                    let fs = fs::RamFs::new();
+                    let saved = storage::save(&fs).is_ok();
+                    log.ok(&mut console, format_args!("Empty disk formatted with BSFS ({})",
+                        if saved { "saved" } else { "write failed" }));
+                    fs
+                }
+            }
+        }
+        None => {
+            log.ok(&mut console, format_args!("No data disk attached: files live in RAM only"));
+            fs::RamFs::new()
+        }
+    };
+    let mut shell = Shell::new(fs);
 
     // 9: scheduler with two background tasks
     let mut scheduler = Scheduler::new();
@@ -196,15 +253,20 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     scheduler.spawn(Box::new(CursorTask::new()));
     log.ok(&mut console, format_args!("Scheduler started: {} background tasks (cooperative round-robin)",
         scheduler.len()));
+    log.ok(&mut console, format_args!(
+        "Preemptive threads ready: timer switches threads every {} ms", 1000 / interrupts::TIMER_HZ));
 
     // 10-11: keyboard and shell
     let mut keyboard = Keyboard::new();
-    log.ok(&mut console, format_args!("Keyboard ready (PS/2, interrupt-driven on IRQ 1)"));
+    log.ok(&mut console, format_args!("Keyboard ready (PS/2, interrupt-driven on IRQ 1); mouse {}",
+        if mouse::present() { "ready on IRQ 12" } else { "not found" }));
     log.ok(&mut console, format_args!("Command shell ready"));
 
     console.set_color(Color::ACCENT);
     let _ = writeln!(console, "\n  Welcome to BootScope! Type 'help' to see the commands.\n");
     shell.prompt(&mut console);
+    // Automated boot tests wait for this exact line on the serial port.
+    serial_println!("BOOTSCOPE READY");
 
     // Main loop: handle queued key presses, give every task a turn, then sleep
     // until the next interrupt - unless a task (like `primes`) needs the CPU.
@@ -215,7 +277,17 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 shell.handle_key(key, &mut kernel);
             }
         }
+        if shell.desktop_request {
+            shell.desktop_request = false;
+            gui::run(&mut console, &mut shell, &mut scheduler, &info, &mut keyboard);
+        }
+        while let Some(event) = hostlink::poll() {
+            let mut kernel = Kernel { console: &mut console, info: &info, scheduler: &mut scheduler };
+            shell.host_event(event, &mut kernel);
+        }
         scheduler.run_once(&mut console);
+        shell.background_work(&mut console);
+        shell.check_ask_timeout(&mut console);
         if !scheduler.needs_cpu() {
             interrupts::wait_for_interrupt();
         }
@@ -245,6 +317,10 @@ fn halt_forever() -> ! {
 /// Called on any unrecoverable error: show the panic screen, then stop.
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+    serial::print_unlocked(format_args!("\nKERNEL PANIC: {}\n", info.message()));
+    if let Some(location) = info.location() {
+        serial::print_unlocked(format_args!("at {}:{}\n", location.file(), location.line()));
+    }
     panic_screen::show(info);
     halt_forever();
 }

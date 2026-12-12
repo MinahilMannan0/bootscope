@@ -15,29 +15,41 @@
 | 0.3 | Status bar, larger font, boot progress, headings, cursor | User interface |
 | 0.4 | Interrupts: IDT, PIC, PIT timer, keyboard IRQ | Interrupt handling, hardware timer, idle `hlt` |
 | 0.4 | Exception handlers and panic screen (`trap`, `crash yes`) | CPU exceptions, fault reporting |
+| 0.5 | Serial port (COM1) boot log and panic report | UART, host/guest communication |
+| 0.5 | GDT + TSS with a separate double-fault stack (`crash stack`) | Segmentation, Interrupt Stack Table |
+| 0.5 | Command history recall with Up/Down arrow keys | Extended (0xE0) scancodes, line editing |
+| 0.5 | Pinned toolchain and automatic QEMU boot test in GitHub Actions | Reproducible builds, CI |
+| 0.5 | Frame allocator, page-table mapper, `vm` command | Virtual memory, 4-level paging, TLB |
+| 0.5 | Preemptive threads switched by the timer (`threads`, `thread`) | Context switch, time slices, scheduling states |
+| 0.5 | Ring-3 processes with own page tables, `int 0x80` system calls (`run`, `progs`) | User mode, protection, system calls |
+| 0.5 | ATA PIO disk driver, folders, BSFS on-disk format (`mkdir`, `cd`, `tree`, `disk`) | Block devices, persistence, path resolution |
+| 0.5 | PS/2 mouse and a windowed desktop (`desktop`) | Device drivers, double buffering, window management |
+| 0.5 | Host link over COM1, AI copilot (`ask`), browser dashboard | Host/guest protocols, tool-using AI agents |
+| 0.5 | Automated feature tests in CI (`tools/test_features.py`) | Testing an OS from the outside |
 
 Mid-lab requirements (all met): builds, boots in QEMU, startup screen, console output, keyboard input,
 shell prompt, at least four commands, OS concepts explained, modular source code, setup and testing docs.
 
 ## Known limitations
 
-- **Multitasking is cooperative:** tasks run one step at a time and are never interrupted mid-step.
-  There is no context switching, no separate address spaces and no user mode.
-- **File system is RAM-only:** files are lost on reboot; no disk driver; no directories.
-- **Memory:** the kernel uses the bootloader's page tables; it does not manage virtual memory itself.
+- **One CPU core:** no SMP. Locks are spin locks, kept deadlock-free by never allocating inside the
+  scheduler and touching shared tables only with interrupts off (see thread.rs).
+- **User programs are built in:** five small assembly programs embedded in the kernel; there is no
+  program loader for ELF files on disk yet.
+- **File system format is our own (BSFS)**, rewritten in full after each change; it is not FAT and
+  has limits (128 entries, 4 KiB per file).
+- **Desktop terminal:** a new terminal window starts empty; text-mode output is not carried over.
 - **Shutdown is QEMU-specific:** real hardware would need an ACPI driver.
-- **Keyboard:** US layout only; arrow keys, Ctrl, Alt and function keys are ignored.
-- **Double fault on stack overflow** has no separate stack (no TSS/IST set up), so it may reset the VM.
+- **Keyboard:** US layout only; Left/Right arrows, Ctrl, Alt and function keys are ignored.
 - **Integrity check is educational:** FNV-1a is not cryptographic and the check runs inside the kernel
   it is checking; real systems use Secure Boot with signatures verified by firmware.
 - **Clock:** CMOS year is assumed to be 20xx.
 
 ## Possible future work
 
-1. Preemptive multitasking: switch tasks from the timer interrupt (save/restore registers and stacks).
-2. GDT with TSS and a separate double-fault stack.
-3. Own page-table management (map/unmap pages, guard pages).
-4. Disk driver (ATA) and a FAT file system.
-5. Directories in the file system.
-6. Command-line editing with arrow keys and history recall.
-7. User-mode programs and system calls.
+1. An ELF loader so user programs can be compiled separately and stored on disk.
+2. More system calls (open/read/write files, spawn, wait) and a user-space shell.
+3. Copy-on-write and demand paging using the page-fault handler.
+4. A FAT32 driver for interoperability with other systems.
+5. Cursor movement with Left/Right arrow keys in the command line.
+6. SMP: start the other CPU cores with the APIC.

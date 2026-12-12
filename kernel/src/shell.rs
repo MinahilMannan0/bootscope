@@ -41,21 +41,121 @@ pub struct Shell {
     input: Line,
     history: [Line; HISTORY_SIZE],
     history_count: usize,
+    /// Which history entry Up/Down is showing; `history_count` = the new line.
+    browse: usize,
     fs: RamFs,
+    /// Set by the `desktop` command; the main loop then starts the GUI.
+    pub desktop_request: bool,
+    /// When `ask` is waiting for the copilot: (start tick, answer started?).
+    asking: Option<(u64, bool)>,
 }
 
 impl Shell {
     pub fn new(fs: RamFs) -> Self {
-        Shell { input: Line::EMPTY, history: [Line::EMPTY; HISTORY_SIZE], history_count: 0, fs }
+        Shell { input: Line::EMPTY, history: [Line::EMPTY; HISTORY_SIZE], history_count: 0, browse: 0, fs, desktop_request: false, asking: None }
     }
 
-    pub fn file_count(&self) -> usize {
-        self.fs.files().len()
+    /// Show output from user programs and report finished threads, then
+    /// redraw the prompt with whatever the user had typed so far.
+    pub fn background_work(&mut self, console: &mut Console) {
+        let mut out = alloc::vec::Vec::new();
+        crate::process::take_output(&mut out);
+        let mut events = alloc::vec::Vec::new();
+        for (id, name, code) in crate::thread::reap(|t| {
+            if let Some(cr3) = t.cr3 {
+                crate::process::free_address_space(cr3);
+            }
+        }) {
+            events.push((id, name, code, crate::process::take_fault(id)));
+        }
+        if out.is_empty() && events.is_empty() {
+            return;
+        }
+        // Erase the prompt line; it is drawn again below the new output.
+        let prompt_len = "BootScope:> ".len() + self.fs.cwd().len() + self.input.len;
+        for _ in 0..if self.asking.is_some() { 0 } else { prompt_len } {
+            console.backspace();
+        }
+        if !out.is_empty() {
+            console.set_color(Color::OK);
+            let _ = write!(console, "{}", core::str::from_utf8(&out).unwrap_or("<invalid text>"));
+            if out.last() != Some(&b'\n') {
+                let _ = writeln!(console);
+            }
+        }
+        for (id, name, code, fault) in events {
+            match fault {
+                Some((reason, addr)) => {
+                    console.set_color(Color::ERROR);
+                    let _ = writeln!(console, "[{id} {name}] killed by the CPU: {reason} at {addr:#x}");
+                }
+                None => {
+                    console.set_color(Color::DIM);
+                    let _ = writeln!(console, "[{id} {name}] exited with code {code}");
+                }
+            }
+        }
+        console.set_color(Color::TEXT);
+        if self.asking.is_none() {
+            self.prompt(console);
+            let _ = write!(console, "{}", self.input.as_str());
+        }
+    }
+
+    /// React to a command from the host (see hostlink.rs).
+    pub fn host_event(&mut self, event: crate::hostlink::HostEvent, k: &mut Kernel) {
+        use crate::hostlink::HostEvent;
+        match event {
+            HostEvent::Mouse { .. } => {} // only meaningful on the desktop
+            HostEvent::Answer(text) => {
+                if let Some((_, started)) = self.asking.as_mut() {
+                    if !*started {
+                        k.console.set_color(Color::ACCENT);
+                        let _ = writeln!(k.console, "Copilot:");
+                        *started = true;
+                    }
+                }
+                k.console.set_color(Color::TEXT);
+                let _ = writeln!(k.console, "  {text}");
+            }
+            HostEvent::AnswerEnd => {
+                if self.asking.take().is_some() {
+                    self.prompt(k.console);
+                }
+            }
+            HostEvent::Run(command) => {
+                let name = command.split_whitespace().next().unwrap_or("");
+                k.console.set_color(Color::DIM);
+                let _ = writeln!(k.console, "copilot runs> {command}");
+                k.console.set_color(Color::TEXT);
+                if matches!(name, "reboot" | "shutdown" | "crash" | "desktop" | "ask") {
+                    error(k.console, format_args!("(refused: '{name}' is not allowed for the copilot)"));
+                } else {
+                    self.execute(command.trim(), k);
+                }
+                crate::serial_println!("\n@run-done");
+            }
+        }
+    }
+
+    /// Give up on `ask` if no copilot answered within 90 seconds.
+    pub fn check_ask_timeout(&mut self, console: &mut Console) {
+        if let Some((start, false)) = self.asking {
+            if crate::interrupts::ticks() - start > 90 * crate::interrupts::TIMER_HZ {
+                self.asking = None;
+                error(console, format_args!("No answer. Start the copilot on the host: python3 tools/copilot.py"));
+                self.prompt(console);
+            }
+        }
+    }
+
+    pub fn fs(&self) -> &RamFs {
+        &self.fs
     }
 
     pub fn prompt(&self, console: &mut Console) {
         console.set_color(Color::ACCENT);
-        let _ = write!(console, "BootScope> ");
+        let _ = write!(console, "BootScope:{}> ", self.fs.cwd());
         console.set_color(Color::TEXT);
     }
 
@@ -82,9 +182,32 @@ impl Shell {
                 let line = self.input; // copy the typed line
                 self.input = Line::EMPTY; // and reset for the next command
                 self.execute(line.as_str().trim(), k);
-                self.prompt(k.console);
+                self.browse = self.history_count; // Up starts from the newest again
+                if self.asking.is_none() {
+                    self.prompt(k.console);
+                }
             }
+            // Up/Down walk through earlier commands, like a real terminal.
+            Key::Up if self.browse > 0 => {
+                self.browse -= 1;
+                self.replace_input(self.history[self.browse], k.console);
+            }
+            Key::Down if self.browse < self.history_count => {
+                self.browse += 1;
+                let line = if self.browse == self.history_count { Line::EMPTY } else { self.history[self.browse] };
+                self.replace_input(line, k.console);
+            }
+            Key::Up | Key::Down | Key::Escape => {} // nothing to do here
         }
+    }
+
+    /// Erase the typed text on screen and show `line` instead.
+    fn replace_input(&mut self, line: Line, console: &mut Console) {
+        for _ in 0..self.input.len {
+            console.backspace();
+        }
+        self.input = line;
+        let _ = write!(console, "{}", line.as_str());
     }
 
     /// Split the line into command + arguments and run it.
@@ -122,16 +245,50 @@ impl Shell {
             "crash" => cmd_crash(console, args),
             "integrity" => cmd_integrity(console, k.info, args),
             // Files
-            "ls" => self.cmd_ls(console),
+            "ls" => self.cmd_ls(console, args),
+            "tree" => self.cmd_tree(console),
+            "pwd" => {
+                let _ = writeln!(console, "{}", self.fs.cwd());
+            }
+            "cd" => {
+                if let Err(e) = self.fs.cd(args) {
+                    error(console, format_args!("cd: {args}: {e}"));
+                }
+            }
             "cat" => self.cmd_cat(console, args),
-            "touch" => {
-                let result = self.fs.create(args);
-                report(console, result, "File created");
+            "touch" | "mkdir" | "rm" => {
+                let (result, done) = match command {
+                    "touch" => (self.fs.create(args), "File created"),
+                    "mkdir" => (self.fs.mkdir(args), "Directory created"),
+                    _ => (self.fs.remove(args), "Deleted"),
+                };
+                let changed = result.is_ok();
+                report(console, result, done);
+                if changed {
+                    self.autosave(console);
+                }
             }
             "write" | "append" => self.cmd_write(console, args, command == "append"),
-            "rm" => {
-                let result = self.fs.remove(args);
-                report(console, result, "File deleted");
+            "disk" => self.cmd_disk(console),
+            "ask" => {
+                if args.is_empty() {
+                    error(console, format_args!("Usage: ask <question>, e.g. ask what does the vm command show?"));
+                } else {
+                    console.set_color(Color::DIM);
+                    let _ = writeln!(console, "Asking the BootScope copilot on the host computer...");
+                    console.set_color(Color::TEXT);
+                    // The copilot (tools/copilot.py) reads this line from COM1.
+                    crate::serial_println!("\n@ask {args}");
+                    self.asking = Some((crate::interrupts::ticks(), false));
+                }
+            }
+            "desktop" => {
+                if crate::mouse::present() {
+                    let _ = writeln!(console, "Starting the desktop... (Esc returns here)");
+                } else {
+                    let _ = writeln!(console, "No mouse found; the desktop works with the keyboard only.");
+                }
+                self.desktop_request = true;
             }
             // Tasks
             "ps" => cmd_ps(k),
@@ -146,7 +303,11 @@ impl Shell {
                 let _ = writeln!(console, "Powering off...");
                 crate::power::shutdown();
             }
-            _ => error(console, format_args!("Unknown command: '{command}'. Type 'help' for a list.")),
+            _ => {
+                if !crate::shell_ext::dispatch(command, args, k) {
+                    error(k.console, format_args!("Unknown command: '{command}'. Type 'help' for a list."));
+                }
+            }
         }
     }
 
@@ -208,18 +369,69 @@ impl Shell {
         let _ = writeln!(console, "  CPU model/cores: not detected (not implemented)");
     }
 
-    fn cmd_ls(&self, console: &mut Console) {
-        console.header("Files (RAM file system)");
-        for file in self.fs.files() {
-            console.set_color(Color::ACCENT);
-            let _ = write!(console, "  {:<26}", file.name);
-            console.set_color(Color::TEXT);
-            let _ = writeln!(console, "{:>6} bytes", file.data.len());
+    fn cmd_ls(&self, console: &mut Console, dir: &str) {
+        let entries = match self.fs.list(if dir.is_empty() { "." } else { dir }) {
+            Ok(entries) => entries,
+            Err(e) => return error(console, format_args!("ls: {dir}: {e}")),
+        };
+        let path = self.fs.resolve(if dir.is_empty() { "." } else { dir }).unwrap_or_default();
+        console.header(&alloc::format!("Directory {path}"));
+        for file in &entries {
+            if file.is_dir {
+                console.set_color(Color::WARN);
+                let _ = writeln!(console, "  {:<26}<dir>", alloc::format!("{}/", file.name()));
+            } else {
+                console.set_color(Color::ACCENT);
+                let _ = write!(console, "  {:<26}", file.name());
+                console.set_color(Color::TEXT);
+                let _ = writeln!(console, "{:>6} bytes", file.data.len());
+            }
         }
         console.set_color(Color::DIM);
-        let _ = writeln!(console, "  {} files, {} bytes total (stored in RAM, lost on reboot)",
-            self.fs.files().len(), self.fs.total_bytes());
+        let where_ = if crate::storage::present() { "saved on the data disk" } else { "RAM only, lost on reboot" };
+        let _ = writeln!(console, "  {} entries here; {} in total, {} bytes ({where_})",
+            entries.len(), self.fs.files().len(), self.fs.total_bytes());
         console.set_color(Color::TEXT);
+    }
+
+    fn cmd_tree(&self, console: &mut Console) {
+        console.header("File tree");
+        let _ = writeln!(console, "  /");
+        let mut all: alloc::vec::Vec<&crate::fs::File> = self.fs.files().iter().collect();
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        for f in all {
+            let depth = f.path.matches('/').count();
+            console.set_color(if f.is_dir { Color::WARN } else { Color::TEXT });
+            let _ = writeln!(console, "  {:width$}{}{}", "", f.name(), if f.is_dir { "/" } else { "" }, width = depth * 2);
+        }
+        console.set_color(Color::TEXT);
+    }
+
+    fn cmd_disk(&self, console: &mut Console) {
+        console.header("Data disk (ATA PIO, primary slave)");
+        match crate::storage::info() {
+            Some((model, bytes)) => {
+                let _ = writeln!(console, "  model: {model}\n  size:  {} MiB", bytes / (1024 * 1024));
+                match crate::storage::save(&self.fs) {
+                    Ok(n) => console_ok(console, format_args!(
+                        "  File system saved: {} entries in {} bytes ({} sectors)", self.fs.files().len(), n, n / 512)),
+                    Err(e) => error(console, format_args!("  save failed: {e}")),
+                }
+            }
+            None => {
+                let _ = writeln!(console, "  No data disk attached. Start with 'cargo run' (it creates");
+                let _ = writeln!(console, "  target/bootscope-disk.img) to keep files across reboots.");
+            }
+        }
+    }
+
+    /// After a change, write the file system to disk (if there is one).
+    fn autosave(&self, console: &mut Console) {
+        if crate::storage::present() {
+            if let Err(e) = crate::storage::save(&self.fs) {
+                error(console, format_args!("warning: could not save to disk: {e}"));
+            }
+        }
     }
 
     fn cmd_cat(&self, console: &mut Console, name: &str) {
@@ -238,7 +450,11 @@ impl Shell {
             return;
         };
         let result = self.fs.write(name, text.trim(), append);
+        let changed = result.is_ok();
         report(console, result, if append { "Text appended" } else { "File written" });
+        if changed {
+            self.autosave(console);
+        }
     }
 }
 
@@ -250,7 +466,9 @@ fn cmd_help(console: &mut Console) {
             ("version", "Show the version"),
             ("echo <text>", "Print the text back"),
             ("clear", "Clear the screen"),
-            ("history", "Show the last 10 commands"),
+            ("ask <question>", "Ask the AI copilot (runs on the host, see tools/)"),
+            ("desktop", "Start the windowed desktop (mouse, Esc to leave)"),
+            ("history", "Show the last 10 commands (Up/Down recall them)"),
         ]),
         ("System", &[
             ("info", "System and boot information"),
@@ -258,14 +476,17 @@ fn cmd_help(console: &mut Console) {
             ("time / uptime", "Clock time / time since boot"),
             ("integrity", "Kernel integrity check (educational demo)"),
             ("irq", "Interrupt statistics"),
-            ("trap / crash yes", "Exception demos: breakpoint / page fault"),
+            ("trap / crash yes|stack", "Exception demos: breakpoint / page / double fault"),
         ]),
         ("Files", &[
-            ("ls", "List files"),
+            ("ls [dir] / tree", "List a directory / show all files"),
+            ("cd <dir> / pwd", "Change / show the current directory"),
+            ("mkdir <dir>", "Create a directory"),
             ("cat <file>", "Show a file"),
             ("touch <file>", "Create an empty file"),
             ("write <file> <text>", "Write text to a file (append <file> <text> adds)"),
-            ("rm <file>", "Delete a file"),
+            ("rm <path>", "Delete a file or empty directory"),
+            ("disk", "Data disk info; saves files now"),
         ]),
         ("Tasks", &[
             ("ps", "List running tasks"),
@@ -277,7 +498,7 @@ fn cmd_help(console: &mut Console) {
             ("shutdown", "Power off (QEMU only)"),
         ]),
     ];
-    for (title, commands) in groups {
+    for (title, commands) in groups.iter().copied().chain(crate::shell_ext::HELP.iter().copied()) {
         console.header(title);
         for (name, description) in commands {
             console.set_color(Color::ACCENT);
@@ -362,16 +583,32 @@ fn cmd_trap(console: &mut Console) {
         "Breakpoint exception (int3) handled by the IDT - kernel continued ({before} -> {after})"));
 }
 
-/// Read from an unmapped address on purpose: page fault -> panic screen.
+/// Crash on purpose to show the exception handlers:
+/// `crash yes`   - read an unmapped address: page fault -> panic screen.
+/// `crash stack` - endless recursion overflows the kernel stack: the page
+///                 fault cannot be delivered, so the CPU raises a double fault,
+///                 which runs on its own IST stack (see gdt.rs).
 fn cmd_crash(console: &mut Console, args: &str) {
+    if args == "stack" {
+        overflow_stack(0);
+        return;
+    }
     if args != "yes" {
-        error(console, format_args!("This stops BootScope with a page fault. Type 'crash yes' to confirm."));
+        error(console, format_args!(
+            "This stops BootScope. Type 'crash yes' (page fault) or 'crash stack' (double fault)."));
         return;
     }
     // SAFETY: not safe at all - deliberately touching unmapped memory to show
     // how the CPU reports a page fault. The handler stops the kernel.
     let value = unsafe { core::ptr::read_volatile(0xdead_beef_000 as *const u64) };
     let _ = writeln!(console, "unexpected: read {value}");
+}
+
+/// Recurse forever; `black_box` stops the compiler turning this into a loop.
+#[allow(unconditional_recursion)]
+fn overflow_stack(depth: u64) -> u64 {
+    let buffer = core::hint::black_box([depth; 64]);
+    overflow_stack(depth + 1) + buffer[0]
 }
 
 fn cmd_integrity(console: &mut Console, info: &SystemInfo, args: &str) {

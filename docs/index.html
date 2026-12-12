@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BootScope - a teaching operating system in Rust</title>
+<meta name="description" content="BootScope is a small x86_64 operating system written in Rust: paging, preemptive threads, user mode, a disk file system, a windowed desktop, a browser dashboard and an AI copilot.">
+<style>
+  :root { --bg:#0b1119; --panel:#141d2a; --line:#243146; --text:#dce0e6; --dim:#94a0b2; --accent:#50c8e6; --ok:#5ad278; --warn:#ebbe50; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  a { color:var(--accent); }
+  .wrap { max-width:1120px; margin:0 auto; padding:0 24px; }
+  nav { display:flex; align-items:center; gap:22px; padding:18px 0; }
+  nav .logo { font-weight:700; color:var(--accent); font-size:18px; letter-spacing:.3px; margin-right:auto; text-decoration:none; }
+  nav a { color:var(--dim); text-decoration:none; font-size:15px; }
+  nav a:hover { color:var(--text); }
+  .hero { padding:56px 0 40px; display:grid; grid-template-columns:1fr 1.15fr; gap:44px; align-items:center; }
+  @media (max-width:900px) { .hero { grid-template-columns:1fr; } }
+  h1 { font-size:46px; line-height:1.1; margin:0 0 18px; letter-spacing:-.5px; }
+  h1 span { color:var(--accent); }
+  .lead { color:var(--dim); font-size:18px; margin:0 0 26px; }
+  .cta { display:flex; gap:12px; flex-wrap:wrap; }
+  .btn { padding:10px 18px; border-radius:8px; border:1px solid var(--line); color:var(--text); text-decoration:none; font-weight:600; font-size:15px; }
+  .btn.primary { background:#1f5d78; border-color:#2b6f8f; }
+  .shot { width:100%; border-radius:10px; border:1px solid var(--line); box-shadow:0 20px 50px rgba(0,0,0,.45); display:block; }
+  section { padding:44px 0; border-top:1px solid var(--line); }
+  h2 { font-size:28px; margin:0 0 10px; }
+  .sub { color:var(--dim); margin:0 0 28px; max-width:720px; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; }
+  @media (max-width:900px) { .grid { grid-template-columns:1fr; } }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px 20px; }
+  .card h3 { margin:0 0 6px; font-size:17px; }
+  .card p { margin:0; color:var(--dim); font-size:15px; }
+  .card code { color:var(--warn); }
+  .feature { display:grid; grid-template-columns:1fr 1.2fr; gap:36px; align-items:center; margin:36px 0; }
+  .feature.flip { grid-template-columns:1.2fr 1fr; }
+  .feature.flip .text { order:2; }
+  @media (max-width:900px) { .feature, .feature.flip { grid-template-columns:1fr; } .feature.flip .text { order:0; } }
+  .feature h3 { font-size:22px; margin:0 0 8px; }
+  .feature p { color:var(--dim); margin:0 0 10px; }
+  pre { background:#070c12; border:1px solid var(--line); border-radius:8px; padding:14px 16px; overflow:auto; font:14px/1.5 ui-monospace,Consolas,monospace; color:#c6d0dc; }
+  .layers { display:flex; flex-direction:column; gap:6px; font:14px ui-monospace,Consolas,monospace; }
+  .layer { display:flex; gap:12px; align-items:center; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 14px; }
+  .layer b { color:var(--accent); min-width:150px; font-weight:600; }
+  .layer span { color:var(--dim); }
+  .layer.host { border-color:#3b5a2f; } .layer.host b { color:var(--ok); }
+  footer { color:var(--dim); font-size:14px; padding:30px 0 50px; border-top:1px solid var(--line); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="logo" href="#">BootScope</a>
+    <a href="#features">Features</a>
+    <a href="#architecture">Architecture</a>
+    <a href="#run">Run it</a>
+    <a href="https://github.com/MinahilMannan0/bootscope">GitHub</a>
+  </nav>
+
+  <div class="hero">
+    <div>
+      <h1>An operating system you can <span>see inside</span>.</h1>
+      <p class="lead">BootScope is a small x86_64 operating system written in Rust for an Operating Systems course.
+      It boots on its own, manages memory with page tables, switches threads with the timer, runs programs
+      in ring 3, saves files to disk, draws a windowed desktop, and explains itself with an AI copilot.</p>
+      <div class="cta">
+        <a class="btn primary" href="#run">Run it in QEMU</a>
+        <a class="btn" href="https://github.com/MinahilMannan0/bootscope">Source code</a>
+      </div>
+    </div>
+    <img class="shot" src="screenshots/desktop.png" alt="BootScope desktop with the System Monitor and Paint windows">
+  </div>
+
+  <section id="features">
+    <h2>What is inside</h2>
+    <p class="sub">Every feature is real kernel code you can read, with a shell command that shows it working.</p>
+    <div class="grid">
+      <div class="card"><h3>Paging</h3><p>4-level page tables, a physical frame allocator and a mapper. <code>vm demo</code> maps a fresh page, writes to it and unmaps it.</p></div>
+      <div class="card"><h3>Preemptive threads</h3><p>The timer interrupt saves every register and switches threads every 10 ms. <code>thread start hog</code> spins forever and the shell stays responsive.</p></div>
+      <div class="card"><h3>User mode</h3><p>Ring-3 processes with their own address space and <code>int 0x80</code> system calls. A program that touches kernel memory is killed, not the kernel.</p></div>
+      <div class="card"><h3>Disk and files</h3><p>An ATA driver and a file system with folders (<code>mkdir</code>, <code>cd</code>, <code>tree</code>) saved to a disk image, so files survive a reboot.</p></div>
+      <div class="card"><h3>Desktop</h3><p>PS/2 mouse, draggable windows, a taskbar, and apps: the shell in a terminal window, a live System Monitor, Files, Paint.</p></div>
+      <div class="card"><h3>AI copilot</h3><p>Type <code>ask how does paging work?</code>. Claude runs shell commands and reads the kernel source to answer.</p></div>
+      <div class="card"><h3>Exceptions</h3><p>IDT, PIC, keyboard and mouse IRQs, and a double-fault handler on its own stack: <code>crash stack</code> shows a clean panic screen.</p></div>
+      <div class="card"><h3>Browser dashboard</h3><p>Control the running OS from a web page: live screen, keyboard and mouse, serial log, demo buttons and copilot chat.</p></div>
+      <div class="card"><h3>Tested on every push</h3><p>GitHub Actions boots BootScope in QEMU and runs automated feature tests that use the shell, the desktop and the disk.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="feature">
+      <div class="text">
+        <h3>Processes in ring 3</h3>
+        <p><code>run hello</code> starts a program with its own page table. It prints with a system call and exits. <code>run evil</code> tries to read kernel memory: the MMU raises a page fault and only that program dies.</p>
+        <p><code>threads</code> shows CPU time and context switches for every thread, kernel and user.</p>
+      </div>
+      <img class="shot" src="screenshots/processes.png" alt="User programs running and being killed, and the thread list">
+    </div>
+    <div class="feature flip">
+      <div class="text">
+        <h3>Memory and files</h3>
+        <p><code>vm demo</code> walks the page tables before and after mapping a page. <code>tree</code> shows the folders that are saved on the data disk.</p>
+      </div>
+      <img class="shot" src="screenshots/memory-files.png" alt="The vm demo command and the file tree">
+    </div>
+    <div class="feature">
+      <div class="text">
+        <h3>The lab dashboard</h3>
+        <p><code>python3 tools/dashboard.py</code> boots BootScope without a window and opens a control room in your browser. Clicks on the screen become exact mouse positions inside the OS.</p>
+      </div>
+      <img class="shot" src="screenshots/dashboard.png" alt="The browser dashboard controlling BootScope">
+    </div>
+    <div class="feature flip">
+      <div class="text">
+        <h3>Booting</h3>
+        <p>Fifteen boot steps, from the bootloader handoff to the shell, each shown with what it set up.</p>
+      </div>
+      <img class="shot" src="screenshots/boot.png" alt="BootScope boot log">
+    </div>
+  </section>
+
+  <section id="architecture">
+    <h2>Architecture</h2>
+    <p class="sub">From the hardware up. The green layers run on your own computer and talk to the kernel through the serial port.</p>
+    <div class="layers">
+      <div class="layer host"><b>Copilot / Dashboard</b><span>tools/copilot.py, tools/dashboard.py - Claude API, web UI</span></div>
+      <div class="layer host"><b>Host link</b><span>COM1 serial: @ask, @answer, @run, @mouse (hostlink.rs)</span></div>
+      <div class="layer"><b>Desktop</b><span>gui.rs - back buffer, windows, Terminal, Monitor, Files, Paint</span></div>
+      <div class="layer"><b>Shell</b><span>shell.rs, shell_ext.rs - 40+ commands</span></div>
+      <div class="layer"><b>User processes</b><span>process.rs - ring 3, own page tables, int 0x80 system calls</span></div>
+      <div class="layer"><b>Threads</b><span>thread.rs - timer-driven context switches, sleep, kill</span></div>
+      <div class="layer"><b>Memory</b><span>memory.rs, allocator.rs - frames, page tables, 16 MiB heap</span></div>
+      <div class="layer"><b>Storage</b><span>ata.rs, fs.rs, storage.rs - ATA PIO, folders, BSFS on disk</span></div>
+      <div class="layer"><b>CPU and devices</b><span>gdt.rs, interrupts.rs - GDT/TSS, IDT, PIC, PIT, keyboard, mouse, serial, CMOS clock</span></div>
+      <div class="layer"><b>Boot</b><span>bootloader 0.11 (BIOS) - long mode, framebuffer, memory map</span></div>
+    </div>
+  </section>
+
+  <section id="run">
+    <h2>Run it</h2>
+    <p class="sub">You need Rust (rustup), QEMU and Python 3. The toolchain version is pinned in rust-toolchain.toml.</p>
+<pre>git clone https://github.com/MinahilMannan0/bootscope
+cd bootscope
+cargo run                         # boot in a QEMU window
+
+python3 tools/dashboard.py        # or: control it from http://localhost:8080
+
+pip install anthropic             # the AI copilot
+ant auth login                    # or set ANTHROPIC_API_KEY
+python3 tools/copilot.py          # then type: ask what is a page fault?</pre>
+  </section>
+
+  <footer>BootScope - an educational operating system for an Operating Systems course. Built with Rust, bootloader 0.11 and QEMU.</footer>
+</div>
+</body>
+</html>

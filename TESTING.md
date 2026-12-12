@@ -5,6 +5,15 @@ Before submission, run every test again from a clean build and tick the last col
 
 **Clean build:** `cargo clean` then `cargo run`.
 
+**Automatic boot test:** `cargo run -- --boot-test` boots QEMU without a window, waits until the
+kernel prints `BOOTSCOPE READY` on the serial port, and fails on a panic or after 120 seconds.
+GitHub Actions runs it on every push (`.github/workflows/boot-test.yml`).
+
+**Automatic feature tests:** `python3 tools/test_features.py` boots BootScope twice (with a fresh
+data disk) and checks 14 features from the outside, by typing commands and reading the serial port:
+paging demo, kernel threads and preemption, ring-3 programs and their faults, folders, the desktop
+(drawn frame, Esc), and files surviving a reboot. CI runs it after the boot test.
+
 ## Build and boot
 
 | # | Test | Expected result | Result |
@@ -24,6 +33,7 @@ Before submission, run every test again from a clean build and tick the last col
 | K3 | Backspace | Last character removed | ☐ |
 | K4 | Backspace on empty line | Prompt is not erased | ☐ |
 | K5 | Enter on empty line | New prompt, no error | ☐ |
+| K7 | Type `echo a`, `echo b`, then press Up, Up, Down | Prompt shows `echo a`, then `echo b` | ☐ |
 | K6 | Hold a key (more than 64 characters) | Input stops at 64 characters, no crash | ☐ |
 | K7 | `abcxyz` | Red "Unknown command" message, new prompt | ☐ |
 | K8 | `help` | 5 groups of commands with headings | ☐ |
@@ -76,6 +86,7 @@ Before submission, run every test again from a clean build and tick the last col
 | I1 | `trap` | Breakpoint handled, kernel continues, count increases | ☐ |
 | I2 | `crash` (without `yes`) | Warning only, nothing happens | ☐ |
 | I3 | `crash yes` | Red KERNEL PANIC screen with PAGE FAULT and address | ☐ |
+| I4 | `crash stack` | KERNEL PANIC screen with DOUBLE FAULT (VM does not reset) | ☐ |
 
 ## Security demo
 
@@ -98,3 +109,22 @@ Before submission, run every test again from a clean build and tick the last col
 |---|---|
 | Boot animation was very slow with a busy-wait pause | Fixed in v0.4: pause uses timer ticks |
 | Backspace cannot move back across a wrapped line | Known limitation (input is limited to 64 characters) |
+
+## v0.5 features
+
+| # | Test | Expected result | Result |
+|---|---|---|---|
+| V1 | `vm` | CR3, frame counts and translations for kernel code, stack, heap; null page not mapped | ☐ |
+| V2 | `vm demo` | Page mapped, text written and read back, page unmapped | ☐ |
+| P1 | `thread start hog`, then type commands | Shell still responds; `threads` shows hog using CPU | ☐ |
+| P2 | `run hello`, `run count` | Greeting; tick 1..5 half a second apart; exit codes shown | ☐ |
+| P3 | `run evil`, `run priv` | Each killed with a page fault / general protection fault; kernel keeps running | ☐ |
+| P4 | `run spin`, `thread kill <id>` | Process stops; its frames are freed (`vm` frame count) | ☐ |
+| D1 | `mkdir a`, `cd a`, `write f.txt hi`, `cd ..`, `tree` | Folder and file shown; prompt shows `/a` while inside | ☐ |
+| D2 | `reboot`, then `cat a/f.txt` | File still there (data disk) | ☐ |
+| G1 | `desktop` | Desktop with Monitor and Terminal windows, icons and taskbar | ☐ |
+| G2 | Drag a title bar; click x; click icons | Window moves; closes; apps open | ☐ |
+| G3 | Paint: pick a colour and draw | Lines follow the mouse | ☐ |
+| G4 | Esc | Back to the text shell | ☐ |
+| A1 | `ask hello` with `tools/copilot.py --mock` running | Copilot answer printed; prompt returns | ☐ |
+| A2 | `ask hello` with no copilot running | After 90 s: "No answer. Start the copilot..." | ☐ |

@@ -52,6 +52,11 @@ impl<'a> Console<'a> {
         Console { buffer, info, x: MARGIN, y: TEXT_TOP, fg: Color::TEXT, cursor_visible: false }
     }
 
+    /// The raw pixel memory and its layout (used by the desktop to draw frames).
+    pub fn raw(&mut self) -> (&mut [u8], FrameBufferInfo) {
+        (self.buffer, self.info)
+    }
+
     pub fn width(&self) -> usize {
         self.info.width
     }
@@ -109,12 +114,14 @@ impl<'a> Console<'a> {
         self.fill_rect(MARGIN, y, width, LINE_HEIGHT, Color::PANEL);
         self.fill_rect(MARGIN, y, 4, LINE_HEIGHT, Color::ACCENT); // accent edge
         self.draw_text_at(MARGIN + 12, y + 1, title, Color::ACCENT, Color::PANEL, true);
+        crate::serial::print(format_args!("== {title} ==\n"));
         self.newline();
     }
 
     /// Erase the last character on the current line.
     pub fn backspace(&mut self) {
         self.hide_cursor();
+        crate::serial::print(format_args!("\x08 \x08"));
         if self.x >= MARGIN + CHAR_WIDTH {
             self.x -= CHAR_WIDTH;
             self.fill_rect(self.x, self.y, CHAR_WIDTH, LINE_HEIGHT, Color::BACKGROUND);
@@ -217,6 +224,9 @@ fn blend(fg: Color, bg: Color, intensity: u8) -> Color {
 impl fmt::Write for Console<'_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         self.hide_cursor();
+        // Mirror all console text to the serial port, so the host (tests, the
+        // web dashboard and the AI copilot) sees what is on screen.
+        crate::serial::print(format_args!("{s}"));
         for c in s.chars() {
             self.write_char(c);
         }
