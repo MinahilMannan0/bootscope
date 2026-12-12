@@ -169,7 +169,11 @@ impl Shell {
                 let _ = writeln!(console, "Powering off...");
                 crate::power::shutdown();
             }
-            _ => error(console, format_args!("Unknown command: '{command}'. Type 'help' for a list.")),
+            _ => {
+                if !crate::shell_ext::dispatch(command, args, k) {
+                    error(k.console, format_args!("Unknown command: '{command}'. Type 'help' for a list."));
+                }
+            }
         }
     }
 
@@ -300,7 +304,7 @@ fn cmd_help(console: &mut Console) {
             ("shutdown", "Power off (QEMU only)"),
         ]),
     ];
-    for (title, commands) in groups {
+    for (title, commands) in groups.iter().copied().chain(crate::shell_ext::HELP.iter().copied()) {
         console.header(title);
         for (name, description) in commands {
             console.set_color(Color::ACCENT);

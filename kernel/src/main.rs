@@ -13,12 +13,14 @@ mod gdt;
 mod integrity;
 mod interrupts;
 mod keyboard;
+mod memory;
 mod panic_screen;
 mod port;
 mod power;
 mod rtc;
 mod serial;
 mod shell;
+mod shell_ext;
 mod statusbar;
 mod sysinfo;
 mod task;
@@ -47,7 +49,7 @@ const BANNER: &str = r#"
 "#;
 
 /// Number of boot steps, for the progress bar.
-const BOOT_STEPS: usize = 11;
+const BOOT_STEPS: usize = 12;
 /// Pause after each boot step, in timer ticks (1 tick = 10 ms), so people can
 /// read the boot log. Increase for a slower boot animation.
 const BOOT_PAUSE_TICKS: u64 = 15;
@@ -87,7 +89,6 @@ impl BootLog {
         let _ = write!(console, "] ");
         console.set_color(Color::TEXT);
         let _ = writeln!(console, "{message}");
-        serial_println!("[{label}] {message}");
         self.step += 1;
         statusbar::draw_boot(console, self.step, BOOT_STEPS);
         pause();
@@ -178,8 +179,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // 6: heap - everything after this may use Vec, String and Box.
     match allocator::init(&info) {
-        Some((start, size)) => log.ok(&mut console, format_args!(
-            "Heap allocator ready: {} MiB at physical address {:#x}", size / (1024 * 1024), start)),
+        Some((start, size)) => {
+            log.ok(&mut console, format_args!(
+                "Heap allocator ready: {} MiB at physical address {:#x}", size / (1024 * 1024), start));
+            // Physical frames outside the heap go to the paging code.
+            memory::init(memory_regions, physical_memory_offset.unwrap_or(0), (start, start + size));
+            let frames = memory::with(|m| m.frames.total());
+            log.ok(&mut console, format_args!(
+                "Paging ready: frame allocator with {} free 4 KiB frames, page-table mapper", frames));
+        }
         None => {
             log.fail(&mut console, format_args!("Heap could not be set up - system halted"));
             halt_forever();
