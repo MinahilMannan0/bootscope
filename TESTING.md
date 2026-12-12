@@ -28,6 +28,7 @@ GitHub Actions runs it on every push (`.github/workflows/boot-test.yml`).
 | K3 | Backspace | Last character removed | ☐ |
 | K4 | Backspace on empty line | Prompt is not erased | ☐ |
 | K5 | Enter on empty line | New prompt, no error | ☐ |
+| K7 | Type `echo a`, `echo b`, then press Up, Up, Down | Prompt shows `echo a`, then `echo b` | ☐ |
 | K6 | Hold a key (more than 64 characters) | Input stops at 64 characters, no crash | ☐ |
 | K7 | `abcxyz` | Red "Unknown command" message, new prompt | ☐ |
 | K8 | `help` | 5 groups of commands with headings | ☐ |

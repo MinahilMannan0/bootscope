@@ -12,20 +12,35 @@ pub enum Key {
     Char(char),
     Enter,
     Backspace,
+    Up,
+    Down,
 }
 
 pub struct Keyboard {
-    shift: bool, // is a Shift key currently held down?
+    shift: bool,    // is a Shift key currently held down?
+    extended: bool, // was the previous byte the 0xE0 prefix of an extended key?
 }
 
 impl Keyboard {
     pub fn new() -> Self {
-        Keyboard { shift: false }
+        Keyboard { shift: false, extended: false }
     }
 
     /// Turn a scancode into a Key. Returns None for keys we ignore
-    /// (key releases, Ctrl, arrows, F-keys, ...).
+    /// (key releases, Ctrl, Left/Right, F-keys, ...).
     pub fn handle_scancode(&mut self, scancode: u8) -> Option<Key> {
+        // Arrow keys send two bytes: 0xE0, then the key code.
+        if scancode == 0xE0 {
+            self.extended = true;
+            return None;
+        }
+        if core::mem::take(&mut self.extended) {
+            return match scancode {
+                0x48 => Some(Key::Up),
+                0x50 => Some(Key::Down),
+                _ => None, // other extended keys (and all releases) are ignored
+            };
+        }
         match scancode {
             0x2A | 0x36 => {
                 self.shift = true; // left or right Shift pressed

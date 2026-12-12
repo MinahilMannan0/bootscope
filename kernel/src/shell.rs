@@ -41,12 +41,14 @@ pub struct Shell {
     input: Line,
     history: [Line; HISTORY_SIZE],
     history_count: usize,
+    /// Which history entry Up/Down is showing; `history_count` = the new line.
+    browse: usize,
     fs: RamFs,
 }
 
 impl Shell {
     pub fn new(fs: RamFs) -> Self {
-        Shell { input: Line::EMPTY, history: [Line::EMPTY; HISTORY_SIZE], history_count: 0, fs }
+        Shell { input: Line::EMPTY, history: [Line::EMPTY; HISTORY_SIZE], history_count: 0, browse: 0, fs }
     }
 
     pub fn file_count(&self) -> usize {
@@ -82,9 +84,30 @@ impl Shell {
                 let line = self.input; // copy the typed line
                 self.input = Line::EMPTY; // and reset for the next command
                 self.execute(line.as_str().trim(), k);
+                self.browse = self.history_count; // Up starts from the newest again
                 self.prompt(k.console);
             }
+            // Up/Down walk through earlier commands, like a real terminal.
+            Key::Up if self.browse > 0 => {
+                self.browse -= 1;
+                self.replace_input(self.history[self.browse], k.console);
+            }
+            Key::Down if self.browse < self.history_count => {
+                self.browse += 1;
+                let line = if self.browse == self.history_count { Line::EMPTY } else { self.history[self.browse] };
+                self.replace_input(line, k.console);
+            }
+            Key::Up | Key::Down => {} // already at the oldest / newest line
         }
+    }
+
+    /// Erase the typed text on screen and show `line` instead.
+    fn replace_input(&mut self, line: Line, console: &mut Console) {
+        for _ in 0..self.input.len {
+            console.backspace();
+        }
+        self.input = line;
+        let _ = write!(console, "{}", line.as_str());
     }
 
     /// Split the line into command + arguments and run it.
@@ -250,7 +273,7 @@ fn cmd_help(console: &mut Console) {
             ("version", "Show the version"),
             ("echo <text>", "Print the text back"),
             ("clear", "Clear the screen"),
-            ("history", "Show the last 10 commands"),
+            ("history", "Show the last 10 commands (Up/Down recall them)"),
         ]),
         ("System", &[
             ("info", "System and boot information"),

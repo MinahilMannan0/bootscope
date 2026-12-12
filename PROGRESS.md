@@ -17,6 +17,7 @@
 | 0.4 | Exception handlers and panic screen (`trap`, `crash yes`) | CPU exceptions, fault reporting |
 | 0.5 | Serial port (COM1) boot log and panic report | UART, host/guest communication |
 | 0.5 | GDT + TSS with a separate double-fault stack (`crash stack`) | Segmentation, Interrupt Stack Table |
+| 0.5 | Command history recall with Up/Down arrow keys | Extended (0xE0) scancodes, line editing |
 | 0.5 | Pinned toolchain and automatic QEMU boot test in GitHub Actions | Reproducible builds, CI |
 
 Mid-lab requirements (all met): builds, boots in QEMU, startup screen, console output, keyboard input,
@@ -29,7 +30,7 @@ shell prompt, at least four commands, OS concepts explained, modular source code
 - **File system is RAM-only:** files are lost on reboot; no disk driver; no directories.
 - **Memory:** the kernel uses the bootloader's page tables; it does not manage virtual memory itself.
 - **Shutdown is QEMU-specific:** real hardware would need an ACPI driver.
-- **Keyboard:** US layout only; arrow keys, Ctrl, Alt and function keys are ignored.
+- **Keyboard:** US layout only; Left/Right arrows, Ctrl, Alt and function keys are ignored.
 - **Integrity check is educational:** FNV-1a is not cryptographic and the check runs inside the kernel
   it is checking; real systems use Secure Boot with signatures verified by firmware.
 - **Clock:** CMOS year is assumed to be 20xx.
@@ -40,5 +41,5 @@ shell prompt, at least four commands, OS concepts explained, modular source code
 2. Own page-table management (map/unmap pages, guard pages).
 3. Disk driver (ATA) and a FAT file system.
 4. Directories in the file system.
-5. Command-line editing with arrow keys and history recall.
+5. Cursor movement with Left/Right arrow keys in the command line.
 6. User-mode programs and system calls.
