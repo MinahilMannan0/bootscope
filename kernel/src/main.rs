@@ -17,6 +17,7 @@ mod memory;
 mod panic_screen;
 mod port;
 mod power;
+mod process;
 mod rtc;
 mod serial;
 mod shell;
@@ -24,6 +25,7 @@ mod shell_ext;
 mod statusbar;
 mod sysinfo;
 mod task;
+mod thread;
 
 use alloc::boxed::Box;
 use bootloader_api::config::{BootloaderConfig, Mapping};
@@ -49,7 +51,7 @@ const BANNER: &str = r#"
 "#;
 
 /// Number of boot steps, for the progress bar.
-const BOOT_STEPS: usize = 12;
+const BOOT_STEPS: usize = 14;
 /// Pause after each boot step, in timer ticks (1 tick = 10 ms), so people can
 /// read the boot log. Increase for a slower boot animation.
 const BOOT_PAUSE_TICKS: u64 = 15;
@@ -139,7 +141,10 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     log.ok(&mut console, format_args!("Console initialized ({} x {} framebuffer)",
         fb_info.width, fb_info.height));
 
-    // 3: interrupts (the IDT uses the TSS stack loaded above) - from here on the timer ticks and keys arrive by IRQ.
+    // 3: interrupts (the IDT uses the TSS stack loaded above) - from here on
+    // the timer ticks and keys arrive by IRQ. The boot code becomes thread 0
+    // first, because the timer interrupt now switches threads.
+    thread::init();
     interrupts::init();
     log.ok(&mut console, format_args!(
         "Interrupts enabled: GDT/TSS + IDT loaded, PIC remapped (IRQ 0-15 -> 32-47), timer {} Hz",
@@ -187,6 +192,11 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             let frames = memory::with(|m| m.frames.total());
             log.ok(&mut console, format_args!(
                 "Paging ready: frame allocator with {} free 4 KiB frames, page-table mapper", frames));
+            match process::init() {
+                Some(index) => log.ok(&mut console, format_args!(
+                    "User mode ready: ring 3 segments, int 0x80 system calls, user space at L4 slot {index}")),
+                None => log.fail(&mut console, format_args!("User mode unavailable: no free L4 slot")),
+            }
         }
         None => {
             log.fail(&mut console, format_args!("Heap could not be set up - system halted"));
@@ -214,6 +224,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     scheduler.spawn(Box::new(CursorTask::new()));
     log.ok(&mut console, format_args!("Scheduler started: {} background tasks (cooperative round-robin)",
         scheduler.len()));
+    log.ok(&mut console, format_args!(
+        "Preemptive threads ready: timer switches threads every {} ms", 1000 / interrupts::TIMER_HZ));
 
     // 10-11: keyboard and shell
     let mut keyboard = Keyboard::new();
@@ -236,6 +248,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             }
         }
         scheduler.run_once(&mut console);
+        shell.background_work(&mut console);
         if !scheduler.needs_cpu() {
             interrupts::wait_for_interrupt();
         }

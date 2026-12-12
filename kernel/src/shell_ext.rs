@@ -15,12 +15,23 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ("vm <hex address>", "Walk the page tables for one address"),
         ("vm demo", "Map a new page, use it, unmap it"),
     ]),
+    ("Threads and processes (preemptive)", &[
+        ("threads", "List threads with CPU time and state"),
+        ("thread start <name>", "Start a kernel thread: counter, primes, hog, heartbeat"),
+        ("thread kill <id>", "Stop a thread or process"),
+        ("progs", "List user programs"),
+        ("run <program>", "Run a user program in ring 3"),
+    ]),
 ];
 
 /// Run `command` if it belongs here. Returns false if it is unknown.
 pub fn dispatch(command: &str, args: &str, k: &mut Kernel) -> bool {
     match command {
         "vm" => cmd_vm(k, args),
+        "threads" => cmd_threads(k.console),
+        "thread" => cmd_thread(k.console, args),
+        "progs" => cmd_progs(k.console),
+        "run" => cmd_run(k.console, args),
         _ => return false,
     }
     true
@@ -128,4 +139,73 @@ fn vm_demo(console: &mut Console) {
     memory::with(|m| m.unmap_range(virt, 1));
     show_translation(console, "after unmap", DEMO);
     ok(console, format_args!("  Frame returned to the allocator. Touching {DEMO:#x} now would page-fault."));
+}
+
+// ---------------------------------------------------------------------------
+// threads / processes
+// ---------------------------------------------------------------------------
+
+fn cmd_threads(console: &mut Console) {
+    use crate::thread::{self, State};
+    console.header("Threads (preemptive, round-robin, 10 ms time slice)");
+    console.set_color(Color::DIM);
+    let _ = writeln!(console, "  {:<4} {:<11} {:<7} {:<14} {:>9} {:>9}", "ID", "NAME", "MODE", "STATE", "CPU ms", "SWITCHES");
+    console.set_color(Color::TEXT);
+    for t in thread::list() {
+        let state = match t.state {
+            State::Ready => "ready",
+            State::Sleeping(_) => "sleeping",
+            State::Dead => "exiting",
+        };
+        let mode = if t.user { "ring 3" } else { "kernel" };
+        let _ = writeln!(console, "  {:<4} {:<11} {:<7} {:<14} {:>9} {:>9}", t.id, t.name, mode, state,
+            t.cpu_ticks * 1000 / crate::interrupts::TIMER_HZ, t.switches);
+    }
+    use core::sync::atomic::Ordering::Relaxed;
+    let _ = writeln!(console);
+    label(console, "context switches", format_args!("{}", thread::CONTEXT_SWITCHES.load(Relaxed)));
+    label(console, "system calls", format_args!("{}", crate::process::SYSCALLS.load(Relaxed)));
+    label(console, "counter / primes", format_args!("{} / {}", thread::COUNTER.load(Relaxed), thread::PRIMES_FOUND.load(Relaxed)));
+    label(console, "heartbeats", format_args!("{}", thread::HEARTBEATS.load(Relaxed)));
+}
+
+fn cmd_thread(console: &mut Console, args: &str) {
+    let (action, rest) = args.split_once(' ').unwrap_or((args, ""));
+    match action {
+        "start" => match crate::thread::DEMOS.iter().find(|(name, _, _)| *name == rest) {
+            Some((name, entry, about)) => match crate::thread::spawn(name, *entry) {
+                Some(id) => ok(console, format_args!("Started thread {id} '{name}': {about}")),
+                None => err(console, format_args!("Thread table is full")),
+            },
+            None => err(console, format_args!("Usage: thread start counter|primes|hog|heartbeat")),
+        },
+        "kill" => match rest.parse::<u32>() {
+            Ok(id) => match crate::thread::kill(id) {
+                Ok(name) => ok(console, format_args!("Stopped {id} '{name}'")),
+                Err(e) => err(console, format_args!("Cannot stop {id}: {e}")),
+            },
+            Err(_) => err(console, format_args!("Usage: thread kill <id>")),
+        },
+        _ => err(console, format_args!("Usage: thread start <name> | thread kill <id>")),
+    }
+}
+
+fn cmd_progs(console: &mut Console) {
+    console.header("User programs (run <name>)");
+    for p in crate::process::PROGRAMS {
+        console.set_color(Color::ACCENT);
+        let _ = write!(console, "  {:<10}", p.name);
+        console.set_color(Color::TEXT);
+        let _ = writeln!(console, "{}", p.about);
+    }
+}
+
+fn cmd_run(console: &mut Console, name: &str) {
+    let Some(program) = crate::process::PROGRAMS.iter().find(|p| p.name == name) else {
+        return err(console, format_args!("No program '{name}'. Type 'progs' for the list."));
+    };
+    match crate::process::spawn(program) {
+        Ok(id) => ok(console, format_args!("Started process {id} '{name}' in ring 3 with its own page table")),
+        Err(e) => err(console, format_args!("Could not start '{name}': {e}")),
+    }
 }

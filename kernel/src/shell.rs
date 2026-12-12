@@ -37,6 +37,8 @@ pub struct Kernel<'a, 'b> {
     pub scheduler: &'a mut Scheduler,
 }
 
+const PROMPT: &str = "BootScope> ";
+
 pub struct Shell {
     input: Line,
     history: [Line; HISTORY_SIZE],
@@ -55,9 +57,53 @@ impl Shell {
         self.fs.files().len()
     }
 
+    /// Show output from user programs and report finished threads, then
+    /// redraw the prompt with whatever the user had typed so far.
+    pub fn background_work(&mut self, console: &mut Console) {
+        let mut out = alloc::vec::Vec::new();
+        crate::process::take_output(&mut out);
+        let mut events = alloc::vec::Vec::new();
+        for (id, name, code) in crate::thread::reap(|t| {
+            if let Some(cr3) = t.cr3 {
+                crate::process::free_address_space(cr3);
+            }
+        }) {
+            events.push((id, name, code, crate::process::take_fault(id)));
+        }
+        if out.is_empty() && events.is_empty() {
+            return;
+        }
+        // Erase the prompt line; it is drawn again below the new output.
+        for _ in 0..PROMPT.len() + self.input.len {
+            console.backspace();
+        }
+        if !out.is_empty() {
+            console.set_color(Color::OK);
+            let _ = write!(console, "{}", core::str::from_utf8(&out).unwrap_or("<invalid text>"));
+            if out.last() != Some(&b'\n') {
+                let _ = writeln!(console);
+            }
+        }
+        for (id, name, code, fault) in events {
+            match fault {
+                Some((reason, addr)) => {
+                    console.set_color(Color::ERROR);
+                    let _ = writeln!(console, "[{id} {name}] killed by the CPU: {reason} at {addr:#x}");
+                }
+                None => {
+                    console.set_color(Color::DIM);
+                    let _ = writeln!(console, "[{id} {name}] exited with code {code}");
+                }
+            }
+        }
+        console.set_color(Color::TEXT);
+        self.prompt(console);
+        let _ = write!(console, "{}", self.input.as_str());
+    }
+
     pub fn prompt(&self, console: &mut Console) {
         console.set_color(Color::ACCENT);
-        let _ = write!(console, "BootScope> ");
+        let _ = write!(console, "{PROMPT}");
         console.set_color(Color::TEXT);
     }
 
