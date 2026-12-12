@@ -7,6 +7,7 @@
 extern crate alloc;
 
 mod allocator;
+mod ata;
 mod console;
 mod fs;
 mod gdt;
@@ -23,6 +24,7 @@ mod serial;
 mod shell;
 mod shell_ext;
 mod statusbar;
+mod storage;
 mod sysinfo;
 mod task;
 mod thread;
@@ -51,7 +53,7 @@ const BANNER: &str = r#"
 "#;
 
 /// Number of boot steps, for the progress bar.
-const BOOT_STEPS: usize = 14;
+const BOOT_STEPS: usize = 15;
 /// Pause after each boot step, in timer ticks (1 tick = 10 ms), so people can
 /// read the boot log. Increase for a slower boot animation.
 const BOOT_PAUSE_TICKS: u64 = 15;
@@ -215,8 +217,32 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     }
 
     // 8: file system
-    let mut shell = Shell::new(fs::RamFs::new());
-    log.ok(&mut console, format_args!("RAM file system mounted ({} file)", shell.file_count()));
+    // 8: disk and file system - files are loaded from the data disk if one
+    // is attached, otherwise we start with a fresh file system in RAM.
+    let fs = match storage::init() {
+        Some((model, bytes)) => {
+            log.ok(&mut console, format_args!("ATA data disk found: '{model}', {} MiB (PIO, primary slave)",
+                bytes / (1024 * 1024)));
+            match storage::load() {
+                Some(fs) => {
+                    log.ok(&mut console, format_args!("File system loaded from disk ({} entries)", fs.files().len()));
+                    fs
+                }
+                None => {
+                    let fs = fs::RamFs::new();
+                    let saved = storage::save(&fs).is_ok();
+                    log.ok(&mut console, format_args!("Empty disk formatted with BSFS ({})",
+                        if saved { "saved" } else { "write failed" }));
+                    fs
+                }
+            }
+        }
+        None => {
+            log.ok(&mut console, format_args!("No data disk attached: files live in RAM only"));
+            fs::RamFs::new()
+        }
+    };
+    let mut shell = Shell::new(fs);
 
     // 9: scheduler with two background tasks
     let mut scheduler = Scheduler::new();

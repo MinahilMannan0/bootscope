@@ -37,8 +37,6 @@ pub struct Kernel<'a, 'b> {
     pub scheduler: &'a mut Scheduler,
 }
 
-const PROMPT: &str = "BootScope> ";
-
 pub struct Shell {
     input: Line,
     history: [Line; HISTORY_SIZE],
@@ -51,10 +49,6 @@ pub struct Shell {
 impl Shell {
     pub fn new(fs: RamFs) -> Self {
         Shell { input: Line::EMPTY, history: [Line::EMPTY; HISTORY_SIZE], history_count: 0, browse: 0, fs }
-    }
-
-    pub fn file_count(&self) -> usize {
-        self.fs.files().len()
     }
 
     /// Show output from user programs and report finished threads, then
@@ -74,7 +68,7 @@ impl Shell {
             return;
         }
         // Erase the prompt line; it is drawn again below the new output.
-        for _ in 0..PROMPT.len() + self.input.len {
+        for _ in 0.."BootScope:> ".len() + self.fs.cwd().len() + self.input.len {
             console.backspace();
         }
         if !out.is_empty() {
@@ -103,7 +97,7 @@ impl Shell {
 
     pub fn prompt(&self, console: &mut Console) {
         console.set_color(Color::ACCENT);
-        let _ = write!(console, "{PROMPT}");
+        let _ = write!(console, "BootScope:{}> ", self.fs.cwd());
         console.set_color(Color::TEXT);
     }
 
@@ -191,17 +185,31 @@ impl Shell {
             "crash" => cmd_crash(console, args),
             "integrity" => cmd_integrity(console, k.info, args),
             // Files
-            "ls" => self.cmd_ls(console),
+            "ls" => self.cmd_ls(console, args),
+            "tree" => self.cmd_tree(console),
+            "pwd" => {
+                let _ = writeln!(console, "{}", self.fs.cwd());
+            }
+            "cd" => {
+                if let Err(e) = self.fs.cd(args) {
+                    error(console, format_args!("cd: {args}: {e}"));
+                }
+            }
             "cat" => self.cmd_cat(console, args),
-            "touch" => {
-                let result = self.fs.create(args);
-                report(console, result, "File created");
+            "touch" | "mkdir" | "rm" => {
+                let (result, done) = match command {
+                    "touch" => (self.fs.create(args), "File created"),
+                    "mkdir" => (self.fs.mkdir(args), "Directory created"),
+                    _ => (self.fs.remove(args), "Deleted"),
+                };
+                let changed = result.is_ok();
+                report(console, result, done);
+                if changed {
+                    self.autosave(console);
+                }
             }
             "write" | "append" => self.cmd_write(console, args, command == "append"),
-            "rm" => {
-                let result = self.fs.remove(args);
-                report(console, result, "File deleted");
-            }
+            "disk" => self.cmd_disk(console),
             // Tasks
             "ps" => cmd_ps(k),
             "spawn" => cmd_spawn(k, args),
@@ -281,18 +289,69 @@ impl Shell {
         let _ = writeln!(console, "  CPU model/cores: not detected (not implemented)");
     }
 
-    fn cmd_ls(&self, console: &mut Console) {
-        console.header("Files (RAM file system)");
-        for file in self.fs.files() {
-            console.set_color(Color::ACCENT);
-            let _ = write!(console, "  {:<26}", file.name);
-            console.set_color(Color::TEXT);
-            let _ = writeln!(console, "{:>6} bytes", file.data.len());
+    fn cmd_ls(&self, console: &mut Console, dir: &str) {
+        let entries = match self.fs.list(if dir.is_empty() { "." } else { dir }) {
+            Ok(entries) => entries,
+            Err(e) => return error(console, format_args!("ls: {dir}: {e}")),
+        };
+        let path = self.fs.resolve(if dir.is_empty() { "." } else { dir }).unwrap_or_default();
+        console.header(&alloc::format!("Directory {path}"));
+        for file in &entries {
+            if file.is_dir {
+                console.set_color(Color::WARN);
+                let _ = writeln!(console, "  {:<26}<dir>", alloc::format!("{}/", file.name()));
+            } else {
+                console.set_color(Color::ACCENT);
+                let _ = write!(console, "  {:<26}", file.name());
+                console.set_color(Color::TEXT);
+                let _ = writeln!(console, "{:>6} bytes", file.data.len());
+            }
         }
         console.set_color(Color::DIM);
-        let _ = writeln!(console, "  {} files, {} bytes total (stored in RAM, lost on reboot)",
-            self.fs.files().len(), self.fs.total_bytes());
+        let where_ = if crate::storage::present() { "saved on the data disk" } else { "RAM only, lost on reboot" };
+        let _ = writeln!(console, "  {} entries here; {} in total, {} bytes ({where_})",
+            entries.len(), self.fs.files().len(), self.fs.total_bytes());
         console.set_color(Color::TEXT);
+    }
+
+    fn cmd_tree(&self, console: &mut Console) {
+        console.header("File tree");
+        let _ = writeln!(console, "  /");
+        let mut all: alloc::vec::Vec<&crate::fs::File> = self.fs.files().iter().collect();
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        for f in all {
+            let depth = f.path.matches('/').count();
+            console.set_color(if f.is_dir { Color::WARN } else { Color::TEXT });
+            let _ = writeln!(console, "  {:width$}{}{}", "", f.name(), if f.is_dir { "/" } else { "" }, width = depth * 2);
+        }
+        console.set_color(Color::TEXT);
+    }
+
+    fn cmd_disk(&self, console: &mut Console) {
+        console.header("Data disk (ATA PIO, primary slave)");
+        match crate::storage::info() {
+            Some((model, bytes)) => {
+                let _ = writeln!(console, "  model: {model}\n  size:  {} MiB", bytes / (1024 * 1024));
+                match crate::storage::save(&self.fs) {
+                    Ok(n) => console_ok(console, format_args!(
+                        "  File system saved: {} entries in {} bytes ({} sectors)", self.fs.files().len(), n, n / 512)),
+                    Err(e) => error(console, format_args!("  save failed: {e}")),
+                }
+            }
+            None => {
+                let _ = writeln!(console, "  No data disk attached. Start with 'cargo run' (it creates");
+                let _ = writeln!(console, "  target/bootscope-disk.img) to keep files across reboots.");
+            }
+        }
+    }
+
+    /// After a change, write the file system to disk (if there is one).
+    fn autosave(&self, console: &mut Console) {
+        if crate::storage::present() {
+            if let Err(e) = crate::storage::save(&self.fs) {
+                error(console, format_args!("warning: could not save to disk: {e}"));
+            }
+        }
     }
 
     fn cmd_cat(&self, console: &mut Console, name: &str) {
@@ -311,7 +370,11 @@ impl Shell {
             return;
         };
         let result = self.fs.write(name, text.trim(), append);
+        let changed = result.is_ok();
         report(console, result, if append { "Text appended" } else { "File written" });
+        if changed {
+            self.autosave(console);
+        }
     }
 }
 
@@ -334,11 +397,14 @@ fn cmd_help(console: &mut Console) {
             ("trap / crash yes|stack", "Exception demos: breakpoint / page / double fault"),
         ]),
         ("Files", &[
-            ("ls", "List files"),
+            ("ls [dir] / tree", "List a directory / show all files"),
+            ("cd <dir> / pwd", "Change / show the current directory"),
+            ("mkdir <dir>", "Create a directory"),
             ("cat <file>", "Show a file"),
             ("touch <file>", "Create an empty file"),
             ("write <file> <text>", "Write text to a file (append <file> <text> adds)"),
-            ("rm <file>", "Delete a file"),
+            ("rm <path>", "Delete a file or empty directory"),
+            ("disk", "Data disk info; saves files now"),
         ]),
         ("Tasks", &[
             ("ps", "List running tasks"),

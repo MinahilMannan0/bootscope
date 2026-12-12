@@ -17,7 +17,7 @@ import threading
 import time
 
 READY = "BOOTSCOPE READY"
-PROMPT = "BootScope> "
+PROMPT_RE = re.compile(r"BootScope:[^\n>]*> ")
 
 # QEMU `sendkey` names for characters that are not plain letters/digits.
 KEYS = {
@@ -140,8 +140,15 @@ class BootScopeVM:
         start = len(self.text())
         self.type(command + "\n")
         echo = self.wait_for(command, timeout, start)
-        end = self.wait_for(PROMPT, timeout, echo)
-        out = self.text()[echo + len(command):end]
+        deadline = time.time() + timeout
+        while True:
+            match = PROMPT_RE.search(self.text(), echo + len(command))
+            if match:
+                break
+            if time.time() > deadline:
+                raise TimeoutError(f"no prompt after {command!r}")
+            time.sleep(0.05)
+        out = self.text()[echo + len(command):match.start()]
         return re.sub(r"\x08 \x08", "", out).strip("\n")
 
     def screenshot(self, path):

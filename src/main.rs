@@ -7,6 +7,8 @@ use std::time::Duration;
 const READY_MARKER: &str = "BOOTSCOPE READY";
 /// How long `--boot-test` waits for the marker before failing.
 const BOOT_TEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// Size of the data disk image created on first run.
+const DISK_SIZE: u64 = 8 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let bios_path = env!("BIOS_PATH");
@@ -19,7 +21,7 @@ fn main() -> ExitCode {
 
     let mut qemu = Command::new("qemu-system-x86_64");
     qemu.arg("-drive")
-        .arg(format!("format=raw,file={bios_path}"))
+        .arg(format!("format=raw,file={bios_path},if=ide,index=0"))
         // Give the virtual clock chip your local time instead of UTC.
         .arg("-rtc")
         .arg("base=localtime");
@@ -28,6 +30,18 @@ fn main() -> ExitCode {
     // reports that the shell is ready, then stop. Used by CI.
     if flag("--boot-test") {
         return boot_test(qemu);
+    }
+
+    // A second disk for the kernel's files, so they survive a reboot.
+    // `--no-disk` starts without it (files then live in RAM only).
+    if !flag("--no-disk") {
+        let disk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("bootscope-disk.img");
+        if !disk.exists() {
+            let file = std::fs::File::create(&disk).expect("could not create the data disk image");
+            file.set_len(DISK_SIZE).expect("could not size the data disk image");
+            println!("Created data disk: {}", disk.display());
+        }
+        qemu.arg("-drive").arg(format!("format=raw,file={},if=ide,index=1", disk.display()));
     }
 
     // `cargo run -- --headless`: no window, serial log in this terminal.
