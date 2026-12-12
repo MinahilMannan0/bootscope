@@ -149,3 +149,47 @@ Sleeping with `hlt` means the CPU is idle when nothing happens; it wakes on the 
 reading the kernel image for the integrity check, PIC/PIT programming, the panic screen taking over the
 framebuffer, and the deliberate fault in `crash yes`. Each has a `SAFETY:` comment explaining why it is
 acceptable.
+
+## 8. v0.5 subsystems
+
+### Paging (memory.rs)
+The bootloader maps all physical memory at a fixed offset, so every page table is reachable by
+adding that offset to its physical address. `Frames` hands out free 4 KiB frames from the memory
+map (skipping the first 1 MiB and the heap) and reuses freed ones. `OffsetPageTable` creates and
+removes mappings. `vm` prints the four table indexes of an address and what it maps to.
+
+### Context switch (thread.rs)
+The timer vector points at a naked function, not an `x86-interrupt` handler:
+
+1. The CPU pushes SS, RSP, RFLAGS, CS, RIP.
+2. The entry pushes the 15 general registers, so the stack now holds a complete `Context`.
+3. It calls `schedule(rsp)`, which stores `rsp` in the current thread, picks the next ready thread
+   (round-robin; sleepers wake when their tick arrives) and returns that thread's saved `rsp`.
+4. The entry loads it, pops the 15 registers and `iretq`s into the other thread.
+
+A new thread gets a hand-made `Context` at the top of its own 64 KiB stack, so its first
+"return" lands in `thread_trampoline`. `int 0x81` uses the same path for sleep, exit and yield.
+
+### User mode (process.rs, gdt.rs)
+A process gets a new level-4 table: a copy of the kernel's entries (supervisor-only) plus one free
+L4 slot holding its code (user, read/execute) and stack (user, read/write, no-execute). Its thread's
+`Context` has ring-3 code and stack selectors, so `iretq` drops to ring 3. When it is switched in,
+the scheduler loads its CR3 and sets TSS.RSP0 to its kernel stack. `int 0x80` (DPL 3) enters the
+kernel through the same save-everything path. A page fault or GP fault with a ring-3 code segment
+kills only that process; its frames and page tables are freed by `reap` from the shell thread.
+
+### Storage (ata.rs, fs.rs, storage.rs)
+`cargo run` attaches `target/bootscope-disk.img` as the primary-bus slave. The ATA driver uses PIO
+(28-bit LBA, polling). The file system keeps entries by full path; after every change it is written
+to disk in the BSFS format (header sector with magic, counts and an FNV-1a checksum, then entries).
+
+### Desktop (gui.rs, mouse.rs)
+Frames are drawn into a back buffer and copied to the screen in one pass. Windows are a list in
+z-order. The Terminal app gives the shell a `Console` whose "framebuffer" is a heap buffer, which
+is then copied into the window, so every shell command works there unchanged.
+
+### Host link (serial.rs, hostlink.rs) and the tools
+Everything printed on the console is mirrored to COM1. The host sends lines starting with `@`:
+`@mouse x y b` (exact pointer for the dashboard), `@run cmd` (the copilot runs a shell command and
+gets its output, ended by `@run-done`), `@answer`/`@answer-end` (the reply to `ask`). The Python
+tools in `tools/` drive QEMU through its monitor socket (keys, screenshots) and this serial link.

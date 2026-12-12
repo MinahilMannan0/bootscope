@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BootScope Lab Dashboard</title>
+<style>
+  :root {
+    --bg: #0b1119; --panel: #141d2a; --panel-2: #1b2635; --line: #263347;
+    --text: #dce0e6; --dim: #8c96a5; --accent: #50c8e6; --ok: #5ad278; --warn: #ebbe50; --err: #eb5f5f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 12px 20px;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 17px; margin: 0; color: var(--accent); letter-spacing: .3px; }
+  header .status { margin-left: auto; color: var(--dim); font-size: 13px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; }
+  .dot.off { background: var(--err); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; padding: 16px 20px; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--dim);
+             margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--line); font-weight: 600; }
+  #screen-wrap { position: relative; background: #000; outline: none; }
+  #screen-wrap:focus { box-shadow: inset 0 0 0 2px var(--accent); }
+  #screen { display: block; width: 100%; height: auto; image-rendering: auto; cursor: crosshair; }
+  #focus-hint { position: absolute; right: 10px; top: 10px; padding: 4px 10px; border-radius: 4px;
+                background: rgba(0,0,0,.7); color: var(--dim); font-size: 12px; pointer-events: none; }
+  #screen-wrap:focus #focus-hint { display: none; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }
+  button { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+           padding: 6px 11px; font: inherit; font-size: 13px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #1f5d78; border-color: #2b6f8f; }
+  button.danger { border-color: #6b3434; }
+  #serial { height: 210px; overflow: auto; margin: 0; padding: 10px 14px; font: 12px/1.4 ui-monospace, Consolas, monospace;
+            color: #b9c2cf; white-space: pre-wrap; word-break: break-word; }
+  .side { display: flex; flex-direction: column; gap: 16px; }
+  #chat { display: flex; flex-direction: column; height: 560px; }
+  #messages { flex: 1; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { padding: 8px 11px; border-radius: 8px; white-space: pre-wrap; word-break: break-word; font-size: 13.5px; }
+  .msg.you { background: #1f3b4d; align-self: flex-end; max-width: 85%; }
+  .msg.bot { background: var(--panel-2); border: 1px solid var(--line); }
+  .msg.wait { color: var(--dim); font-style: italic; }
+  #ask-form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); }
+  #question { flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+              padding: 8px 10px; font: inherit; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px 10px; }
+  .chips button { font-size: 12px; padding: 4px 9px; }
+  .facts { padding: 10px 14px; color: var(--dim); font-size: 13px; }
+  .facts b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>BootScope Lab Dashboard</h1>
+  <span class="status"><span id="dot" class="dot"></span><span id="state">connecting...</span></span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Live screen</h2>
+    <div id="screen-wrap" tabindex="0" aria-label="BootScope screen. Click to type.">
+      <img id="screen" alt="BootScope screen" width="1280" height="720">
+      <span id="focus-hint">Click the screen, then type. On the desktop, the mouse works too.</span>
+    </div>
+    <div class="toolbar" id="demos">
+      <button class="primary" data-cmd="desktop">Start desktop</button>
+      <button data-key="Escape">Esc (leave desktop)</button>
+      <button data-cmd="help">help</button>
+      <button data-cmd="threads">threads</button>
+      <button data-cmd="thread start primes">start a thread</button>
+      <button data-cmd="run hello">run hello (ring 3)</button>
+      <button data-cmd="run evil">run evil (gets killed)</button>
+      <button data-cmd="vm demo">vm demo</button>
+      <button data-cmd="tree">tree</button>
+      <button data-cmd="irq">irq</button>
+      <button data-cmd="clear">clear</button>
+      <button class="danger" id="restart">Restart VM</button>
+    </div>
+    <h2>Serial log (COM1)</h2>
+    <pre id="serial"></pre>
+  </section>
+
+  <aside class="side">
+    <section class="card" id="chat">
+      <h2>AI copilot</h2>
+      <div id="messages">
+        <div class="msg bot">Hi! I can look inside the running BootScope (I run shell commands and read the kernel source) and explain what is going on. Ask me anything about the OS.</div>
+      </div>
+      <div class="chips">
+        <button data-q="What is using the CPU right now?">What is using the CPU?</button>
+        <button data-q="Explain how a context switch works in BootScope, with the code.">How does a context switch work?</button>
+        <button data-q="Why does the 'evil' program get killed?">Why is 'evil' killed?</button>
+        <button data-q="How are files saved to disk?">How are files saved?</button>
+      </div>
+      <form id="ask-form">
+        <input id="question" placeholder="Ask about BootScope..." autocomplete="off">
+        <button class="primary" type="submit">Ask</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>About this lab</h2>
+      <div class="facts">
+        <p>QEMU runs on this computer with no window; this page shows its screen and serial port.
+        Typed keys go in through the QEMU monitor; mouse clicks travel over the serial port
+        (<b>@mouse x y buttons</b>) so the pointer lands exactly where you click.</p>
+        <p>The copilot uses Claude with three tools: <b>run_command</b>, <b>list_source_files</b>
+        and <b>read_source_file</b>.</p>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const post = (path, body) => fetch(path, {
+  method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}),
+}).then((r) => r.json());
+
+// Live screen: fetch a new frame as soon as the previous one has loaded.
+const img = $("#screen");
+let lastUrl = null;
+async function refreshScreen() {
+  try {
+    const r = await fetch("/screen.png?t=" + Date.now());
+    const blob = await r.blob();
+    if (blob.size) {
+      const url = URL.createObjectURL(blob);
+      img.src = url;
+      if (lastUrl) URL.revokeObjectURL(lastUrl);
+      lastUrl = url;
+    }
+  } catch (e) {}
+  setTimeout(refreshScreen, 300);
+}
+refreshScreen();
+
+// Serial log
+let serialFrom = 0;
+async function refreshSerial() {
+  try {
+    const r = await (await fetch("/serial?from=" + serialFrom)).json();
+    const log = $("#serial");
+    const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+    if (r.text) {
+      log.textContent += r.text.replace(/\x08 \x08/g, "");
+      if (log.textContent.length > 60000) log.textContent = log.textContent.slice(-40000);
+      if (atBottom) log.scrollTop = log.scrollHeight;
+    }
+    serialFrom = r.next;
+    $("#dot").className = "dot" + (r.running ? "" : " off");
+    $("#state").textContent = r.running ? "BootScope running" : "VM stopped";
+  } catch (e) {
+    $("#dot").className = "dot off";
+    $("#state").textContent = "dashboard offline";
+  }
+  setTimeout(refreshSerial, 500);
+}
+refreshSerial();
+
+// Keyboard: when the screen has focus, keys go to BootScope.
+const wrap = $("#screen-wrap");
+wrap.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key.length === 1) post("/type", {text: e.key});
+  else if (["Enter", "Backspace", "Escape", "ArrowUp", "ArrowDown", "Tab"].includes(e.key)) post("/key", {key: e.key});
+  else return;
+  e.preventDefault();
+});
+
+// Mouse: map page coordinates to BootScope's 1280x720 screen.
+let buttons = 0, lastMove = 0;
+function sendMouse(e) {
+  const rect = img.getBoundingClientRect();
+  const x = Math.round((e.clientX - rect.left) * img.naturalWidth / rect.width);
+  const y = Math.round((e.clientY - rect.top) * img.naturalHeight / rect.height);
+  post("/mouse", {x, y, buttons});
+}
+img.addEventListener("mousedown", (e) => { wrap.focus(); buttons = 1; sendMouse(e); e.preventDefault(); });
+window.addEventListener("mouseup", (e) => { if (buttons) { buttons = 0; sendMouse(e); } });
+img.addEventListener("mousemove", (e) => {
+  const now = Date.now();
+  if (now - lastMove > (buttons ? 30 : 80)) { lastMove = now; sendMouse(e); }
+});
+
+// Demo buttons
+document.querySelectorAll("#demos [data-cmd]").forEach((b) =>
+  b.addEventListener("click", () => { post("/command", {command: b.dataset.cmd}); wrap.focus(); }));
+document.querySelectorAll("#demos [data-key]").forEach((b) =>
+  b.addEventListener("click", () => post("/key", {key: b.dataset.key})));
+$("#restart").addEventListener("click", async () => {
+  $("#state").textContent = "restarting...";
+  await post("/restart");
+  serialFrom = 0; $("#serial").textContent = "";
+});
+
+// Copilot chat
+function addMsg(text, cls) {
+  const div = document.createElement("div");
+  div.className = "msg " + cls;
+  div.textContent = text;
+  $("#messages").appendChild(div);
+  $("#messages").scrollTop = $("#messages").scrollHeight;
+  return div;
+}
+async function ask(q) {
+  if (!q.trim()) return;
+  addMsg(q, "you");
+  const wait = addMsg("Looking into BootScope...", "bot wait");
+  try {
+    const r = await post("/ask", {question: q});
+    wait.className = "msg bot";
+    wait.textContent = r.answer || ("Error: " + (r.error || "no answer"));
+  } catch (e) {
+    wait.className = "msg bot";
+    wait.textContent = "The dashboard did not answer.";
+  }
+}
+$("#ask-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = $("#question").value;
+  $("#question").value = "";
+  ask(q);
+});
+document.querySelectorAll(".chips [data-q]").forEach((b) => b.addEventListener("click", () => ask(b.dataset.q)));
+</script>
+</body>
+</html>

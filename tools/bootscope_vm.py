@@ -33,6 +33,15 @@ SHIFTED = {
 }
 
 
+def default_disk():
+    """The data disk `cargo run` uses, so files are shared with it."""
+    path = os.path.join(os.path.dirname(__file__), "..", "target", "bootscope-disk.img")
+    if not os.path.exists(path):
+        with open(path, "wb") as f:
+            f.truncate(8 * 1024 * 1024)
+    return os.path.abspath(path)
+
+
 def find_image():
     """Newest BIOS image built by `cargo build`."""
     root = os.path.join(os.path.dirname(__file__), "..", "target")
@@ -47,24 +56,28 @@ def find_image():
 
 
 class BootScopeVM:
-    def __init__(self, image=None, extra_args=(), disk=None):
+    def __init__(self, image=None, extra_args=(), disk=None, window=False):
         self.image = image or find_image()
         self.dir = tempfile.mkdtemp(prefix="bootscope-")
         self.monitor_path = os.path.join(self.dir, "monitor.sock")
         self.serial_path = os.path.join(self.dir, "serial.sock")
         args = [
             "qemu-system-x86_64",
-            "-drive", f"format=raw,file={self.image},if=ide,index=0",
-            "-display", "none",
+            # snapshot=on: the boot image is never written, so several VMs
+            # (tests, dashboard, copilot) can share it.
+            "-drive", f"format=raw,file={self.image},if=ide,index=0,snapshot=on",
             "-rtc", "base=localtime",
             "-monitor", f"unix:{self.monitor_path},server,nowait",
             "-serial", f"unix:{self.serial_path},server,nowait",
             "-no-reboot",
         ]
+        if not window:
+            args += ["-display", "none"]
         if disk:
             args += ["-drive", f"format=raw,file={disk},if=ide,index=1"]
+        self.log_path = os.path.join(self.dir, "qemu.log")
         self.qemu = subprocess.Popen(list(args) + list(extra_args),
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     stdout=subprocess.DEVNULL, stderr=open(self.log_path, "w"))
         self.monitor = self._connect(self.monitor_path)
         self.serial = self._connect(self.serial_path)
         self.output = ""  # everything received on the serial port
@@ -79,8 +92,11 @@ class BootScopeVM:
                 sock.connect(path)
                 return sock
             except OSError:
+                if self.qemu.poll() is not None:
+                    break
                 time.sleep(0.1)
-        raise RuntimeError(f"could not connect to QEMU socket {path}")
+        with open(self.log_path) as log:
+            raise RuntimeError(f"QEMU did not start: {log.read().strip() or 'no error output'}")
 
     def _read_serial(self):
         while True:
@@ -130,6 +146,17 @@ class BootScopeVM:
                 self.key(f"shift-{ch.lower()}")
             else:
                 self.key(KEYS.get(ch, ch))
+
+    def run_via_serial(self, command, timeout=20):
+        """Run a shell command through the host link (@run) and return its
+        output. Works even while the shell is busy, e.g. waiting in `ask`."""
+        start = len(self.text())
+        self.send_serial(f"@run {command}\n")
+        end = self.wait_for("@run-done", timeout, start)
+        out = self.text()[start:end]
+        out = re.sub(r"\x08 \x08", "", out)
+        lines = [l for l in out.splitlines() if not l.startswith("copilot runs> ")]
+        return "\n".join(lines).strip()
 
     def send_serial(self, text):
         """Send bytes to the kernel's COM1 receiver."""
