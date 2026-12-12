@@ -52,6 +52,11 @@ impl<'a> Console<'a> {
         Console { buffer, info, x: MARGIN, y: TEXT_TOP, fg: Color::TEXT, cursor_visible: false }
     }
 
+    /// The raw pixel memory and its layout (used by the desktop to draw frames).
+    pub fn raw(&mut self) -> (&mut [u8], FrameBufferInfo) {
+        (self.buffer, self.info)
+    }
+
     pub fn width(&self) -> usize {
         self.info.width
     }

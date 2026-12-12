@@ -44,11 +44,15 @@ pub struct Shell {
     /// Which history entry Up/Down is showing; `history_count` = the new line.
     browse: usize,
     fs: RamFs,
+    /// Set by the `desktop` command; the main loop then starts the GUI.
+    pub desktop_request: bool,
+    /// When `ask` is waiting for the copilot: (start tick, answer started?).
+    asking: Option<(u64, bool)>,
 }
 
 impl Shell {
     pub fn new(fs: RamFs) -> Self {
-        Shell { input: Line::EMPTY, history: [Line::EMPTY; HISTORY_SIZE], history_count: 0, browse: 0, fs }
+        Shell { input: Line::EMPTY, history: [Line::EMPTY; HISTORY_SIZE], history_count: 0, browse: 0, fs, desktop_request: false, asking: None }
     }
 
     /// Show output from user programs and report finished threads, then
@@ -68,7 +72,8 @@ impl Shell {
             return;
         }
         // Erase the prompt line; it is drawn again below the new output.
-        for _ in 0.."BootScope:> ".len() + self.fs.cwd().len() + self.input.len {
+        let prompt_len = "BootScope:> ".len() + self.fs.cwd().len() + self.input.len;
+        for _ in 0..if self.asking.is_some() { 0 } else { prompt_len } {
             console.backspace();
         }
         if !out.is_empty() {
@@ -91,8 +96,61 @@ impl Shell {
             }
         }
         console.set_color(Color::TEXT);
-        self.prompt(console);
-        let _ = write!(console, "{}", self.input.as_str());
+        if self.asking.is_none() {
+            self.prompt(console);
+            let _ = write!(console, "{}", self.input.as_str());
+        }
+    }
+
+    /// React to a command from the host (see hostlink.rs).
+    pub fn host_event(&mut self, event: crate::hostlink::HostEvent, k: &mut Kernel) {
+        use crate::hostlink::HostEvent;
+        match event {
+            HostEvent::Mouse { .. } => {} // only meaningful on the desktop
+            HostEvent::Answer(text) => {
+                if let Some((_, started)) = self.asking.as_mut() {
+                    if !*started {
+                        k.console.set_color(Color::ACCENT);
+                        let _ = writeln!(k.console, "Copilot:");
+                        *started = true;
+                    }
+                }
+                k.console.set_color(Color::TEXT);
+                let _ = writeln!(k.console, "  {text}");
+            }
+            HostEvent::AnswerEnd => {
+                if self.asking.take().is_some() {
+                    self.prompt(k.console);
+                }
+            }
+            HostEvent::Run(command) => {
+                let name = command.split_whitespace().next().unwrap_or("");
+                k.console.set_color(Color::DIM);
+                let _ = writeln!(k.console, "copilot runs> {command}");
+                k.console.set_color(Color::TEXT);
+                if matches!(name, "reboot" | "shutdown" | "crash" | "desktop" | "ask") {
+                    error(k.console, format_args!("(refused: '{name}' is not allowed for the copilot)"));
+                } else {
+                    self.execute(command.trim(), k);
+                }
+                crate::serial_println!("\n@run-done");
+            }
+        }
+    }
+
+    /// Give up on `ask` if no copilot answered within 90 seconds.
+    pub fn check_ask_timeout(&mut self, console: &mut Console) {
+        if let Some((start, false)) = self.asking {
+            if crate::interrupts::ticks() - start > 90 * crate::interrupts::TIMER_HZ {
+                self.asking = None;
+                error(console, format_args!("No answer. Start the copilot on the host: python3 tools/copilot.py"));
+                self.prompt(console);
+            }
+        }
+    }
+
+    pub fn fs(&self) -> &RamFs {
+        &self.fs
     }
 
     pub fn prompt(&self, console: &mut Console) {
@@ -125,7 +183,9 @@ impl Shell {
                 self.input = Line::EMPTY; // and reset for the next command
                 self.execute(line.as_str().trim(), k);
                 self.browse = self.history_count; // Up starts from the newest again
-                self.prompt(k.console);
+                if self.asking.is_none() {
+                    self.prompt(k.console);
+                }
             }
             // Up/Down walk through earlier commands, like a real terminal.
             Key::Up if self.browse > 0 => {
@@ -137,7 +197,7 @@ impl Shell {
                 let line = if self.browse == self.history_count { Line::EMPTY } else { self.history[self.browse] };
                 self.replace_input(line, k.console);
             }
-            Key::Up | Key::Down => {} // already at the oldest / newest line
+            Key::Up | Key::Down | Key::Escape => {} // nothing to do here
         }
     }
 
@@ -210,6 +270,26 @@ impl Shell {
             }
             "write" | "append" => self.cmd_write(console, args, command == "append"),
             "disk" => self.cmd_disk(console),
+            "ask" => {
+                if args.is_empty() {
+                    error(console, format_args!("Usage: ask <question>, e.g. ask what does the vm command show?"));
+                } else {
+                    console.set_color(Color::DIM);
+                    let _ = writeln!(console, "Asking the BootScope copilot on the host computer...");
+                    console.set_color(Color::TEXT);
+                    // The copilot (tools/copilot.py) reads this line from COM1.
+                    crate::serial_println!("\n@ask {args}");
+                    self.asking = Some((crate::interrupts::ticks(), false));
+                }
+            }
+            "desktop" => {
+                if crate::mouse::present() {
+                    let _ = writeln!(console, "Starting the desktop... (Esc returns here)");
+                } else {
+                    let _ = writeln!(console, "No mouse found; the desktop works with the keyboard only.");
+                }
+                self.desktop_request = true;
+            }
             // Tasks
             "ps" => cmd_ps(k),
             "spawn" => cmd_spawn(k, args),
@@ -386,6 +466,8 @@ fn cmd_help(console: &mut Console) {
             ("version", "Show the version"),
             ("echo <text>", "Print the text back"),
             ("clear", "Clear the screen"),
+            ("ask <question>", "Ask the AI copilot (runs on the host, see tools/)"),
+            ("desktop", "Start the windowed desktop (mouse, Esc to leave)"),
             ("history", "Show the last 10 commands (Up/Down recall them)"),
         ]),
         ("System", &[

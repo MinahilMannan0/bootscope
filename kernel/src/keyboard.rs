@@ -14,6 +14,7 @@ pub enum Key {
     Backspace,
     Up,
     Down,
+    Escape,
 }
 
 pub struct Keyboard {
@@ -51,6 +52,7 @@ impl Keyboard {
                 return None;
             }
             0x1C => return Some(Key::Enter),
+            0x01 => return Some(Key::Escape),
             0x0E => return Some(Key::Backspace),
             _ => {}
         }

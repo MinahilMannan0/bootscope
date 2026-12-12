@@ -36,9 +36,12 @@ pub fn draw_boot(console: &mut Console, done: usize, total: usize) {
 pub fn draw_live(console: &mut Console, now: Time, up: u64, task_count: usize) {
     draw_background(console);
 
-    let (heap_used, _, _) = allocator::stats();
-    let middle = format!("tasks: {}   heap: {} KiB used", task_count, heap_used / 1024);
-    console.draw_text_at(MIDDLE_X, TEXT_Y, &middle, Color::TEXT, Color::PANEL, false);
+    // The middle part only fits on a wide screen (not in the desktop's terminal).
+    if console.width() >= 1000 {
+        let (heap_used, _, _) = allocator::stats();
+        let middle = format!("tasks: {}   heap: {} KiB used", task_count, heap_used / 1024);
+        console.draw_text_at(MIDDLE_X, TEXT_Y, &middle, Color::TEXT, Color::PANEL, false);
+    }
 
     let right = format!(
         "{:04}-{:02}-{:02}  {:02}:{:02}:{:02}   up {}:{:02}:{:02}",

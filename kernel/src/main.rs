@@ -10,11 +10,14 @@ mod allocator;
 mod ata;
 mod console;
 mod fs;
+mod gui;
+mod hostlink;
 mod gdt;
 mod integrity;
 mod interrupts;
 mod keyboard;
 mod memory;
+mod mouse;
 mod panic_screen;
 mod port;
 mod power;
@@ -255,7 +258,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
 
     // 10-11: keyboard and shell
     let mut keyboard = Keyboard::new();
-    log.ok(&mut console, format_args!("Keyboard ready (PS/2, interrupt-driven on IRQ 1)"));
+    log.ok(&mut console, format_args!("Keyboard ready (PS/2, interrupt-driven on IRQ 1); mouse {}",
+        if mouse::present() { "ready on IRQ 12" } else { "not found" }));
     log.ok(&mut console, format_args!("Command shell ready"));
 
     console.set_color(Color::ACCENT);
@@ -273,8 +277,17 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                 shell.handle_key(key, &mut kernel);
             }
         }
+        if shell.desktop_request {
+            shell.desktop_request = false;
+            gui::run(&mut console, &mut shell, &mut scheduler, &info, &mut keyboard);
+        }
+        while let Some(event) = hostlink::poll() {
+            let mut kernel = Kernel { console: &mut console, info: &info, scheduler: &mut scheduler };
+            shell.host_event(event, &mut kernel);
+        }
         scheduler.run_once(&mut console);
         shell.background_work(&mut console);
+        shell.check_ask_timeout(&mut console);
         if !scheduler.needs_cpu() {
             interrupts::wait_for_interrupt();
         }

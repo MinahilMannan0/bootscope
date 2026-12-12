@@ -29,6 +29,7 @@ pub const PIC_1_OFFSET: u8 = 32; // IRQ 0-7  -> vectors 32-39
 pub const PIC_2_OFFSET: u8 = PIC_1_OFFSET + 8; // IRQ 8-15 -> vectors 40-47
 const TIMER_VECTOR: u8 = PIC_1_OFFSET; // IRQ 0
 const KEYBOARD_VECTOR: u8 = PIC_1_OFFSET + 1; // IRQ 1
+const MOUSE_VECTOR: u8 = PIC_2_OFFSET + 4; // IRQ 12
 
 pub const TIMER_HZ: u64 = 100;
 
@@ -64,6 +65,7 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
             .set_privilege_level(x86_64::PrivilegeLevel::Ring3);
     }
     idt[KEYBOARD_VECTOR].set_handler_fn(keyboard_handler);
+    idt[MOUSE_VECTOR].set_handler_fn(mouse_handler);
     idt
 });
 
@@ -74,15 +76,17 @@ pub fn init() {
     // interrupts are still disabled.
     unsafe {
         PICS.lock().initialize();
-        // Masks: a 0 bit = IRQ allowed. Allow only IRQ 0 (timer) and 1 (keyboard).
-        write_port(0x21, 0b1111_1100);
-        write_port(0xA1, 0b1111_1111);
+        // Masks: a 0 bit = IRQ allowed. Allow IRQ 0 (timer), 1 (keyboard),
+        // 2 (the second PIC) and 12 (mouse, on the second PIC).
+        write_port(0x21, 0b1111_1000);
+        write_port(0xA1, 0b1110_1111);
         // PIT channel 0, mode 3 (square wave), divisor for TIMER_HZ ticks per second.
         let divisor = (1_193_182 / TIMER_HZ) as u16;
         write_port(0x43, 0x36);
         write_port(0x40, (divisor & 0xFF) as u8);
         write_port(0x40, (divisor >> 8) as u8);
     }
+    crate::mouse::init();
     x86_64::instructions::interrupts::enable(); // the `sti` instruction
 }
 
@@ -171,6 +175,13 @@ extern "x86-interrupt" fn keyboard_handler(_frame: InterruptStackFrame) {
     push_scancode(scancode);
     KEYBOARD_IRQS.fetch_add(1, Ordering::Relaxed);
     unsafe { PICS.lock().notify_end_of_interrupt(KEYBOARD_VECTOR) };
+}
+
+extern "x86-interrupt" fn mouse_handler(_frame: InterruptStackFrame) {
+    // SAFETY: port 0x60 holds the mouse byte that caused this interrupt.
+    let byte = unsafe { read_port(0x60) };
+    crate::mouse::handle_byte(byte);
+    unsafe { PICS.lock().notify_end_of_interrupt(MOUSE_VECTOR) };
 }
 
 /// Breakpoint (`int3`): harmless; we count it and continue.

@@ -41,6 +41,15 @@ fn send(byte: u8) {
     }
 }
 
+/// Read one byte from COM1 if one has arrived (we poll; no interrupt needed).
+pub fn try_read() -> Option<u8> {
+    if !READY.load(Ordering::Acquire) {
+        return None;
+    }
+    // SAFETY: bit 0 of the line status register = a received byte is waiting.
+    unsafe { (read_port(COM1 + 5) & 0x01 != 0).then(|| read_port(COM1)) }
+}
+
 struct Writer;
 
 impl Write for Writer {

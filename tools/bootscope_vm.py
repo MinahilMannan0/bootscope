@@ -172,3 +172,24 @@ class BootScopeVM:
             self.qemu.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self.qemu.kill()
+
+
+def click(vm, x, y):
+    """Click the desktop at an exact pixel (through the serial host link)."""
+    vm.send_serial(f"@mouse {x} {y} 0\n")
+    time.sleep(0.15)
+    vm.send_serial(f"@mouse {x} {y} 1\n")
+    time.sleep(0.15)
+    vm.send_serial(f"@mouse {x} {y} 0\n")
+    time.sleep(0.3)
+
+
+def drag(vm, start, end, steps=10):
+    (x0, y0), (x1, y1) = start, end
+    vm.send_serial(f"@mouse {x0} {y0} 1\n")
+    time.sleep(0.1)
+    for i in range(1, steps + 1):
+        vm.send_serial(f"@mouse {x0 + (x1 - x0) * i // steps} {y0 + (y1 - y0) * i // steps} 1\n")
+        time.sleep(0.05)
+    vm.send_serial(f"@mouse {x1} {y1} 0\n")
+    time.sleep(0.3)
