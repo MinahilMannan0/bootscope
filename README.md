@@ -52,6 +52,8 @@ The file `rust-toolchain.toml` pins the nightly Rust version and the bare-metal 
 
 ## Build and run
 
+**Easiest (Windows): double-click `start.bat`.** It updates, builds and opens BootScope.
+
 ```
 git clone https://github.com/MinahilMannan0/bootscope.git
 cd bootscope
