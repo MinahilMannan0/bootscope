@@ -263,10 +263,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     log.ok(&mut console, format_args!("Command shell ready"));
 
     console.set_color(Color::ACCENT);
-    let _ = writeln!(console, "\n  Welcome to BootScope! Type 'help' to see the commands.\n");
+    let _ = writeln!(console, "\n  Welcome to BootScope! Type 'help' to see the commands, 'desktop' for the desktop.\n");
     shell.prompt(&mut console);
     // Automated boot tests wait for this exact line on the serial port.
     serial_println!("BOOTSCOPE READY");
+
+    // Start straight in the desktop (Esc goes to the full-screen shell).
+    if mouse::present() {
+        shell.desktop_request = true;
+    }
 
     // Main loop: handle queued key presses, give every task a turn, then sleep
     // until the next interrupt - unless a task (like `primes`) needs the CPU.

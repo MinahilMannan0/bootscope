@@ -144,7 +144,7 @@ def main():
     args = parser.parse_args()
     print("Booting BootScope...")
     Handler.lab = Lab(args.mock, not args.no_disk)
-    Handler.lab.vm.wait_ready()
+    Handler.lab.vm.wait_ready(text_mode=False)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"BootScope Lab Dashboard: http://localhost:{args.port}  (Ctrl+C to stop)")
     try:

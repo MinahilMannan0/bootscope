@@ -127,8 +127,15 @@ class BootScopeVM:
             time.sleep(0.05)
         raise TimeoutError(f"did not see {needle!r} within {timeout}s")
 
-    def wait_ready(self, timeout=180):
-        self.wait_for(READY, timeout)
+    def wait_ready(self, timeout=180, text_mode=True):
+        """Wait until BootScope has booted. It starts in the desktop; with
+        text_mode=True we press Esc to get the full-screen shell."""
+        start = self.wait_for(READY, timeout)
+        if text_mode and "mouse ready" in self.text():
+            self.wait_for("DESKTOP STARTED", 30, start)
+            self.key("esc")
+            self.wait_for("DESKTOP CLOSED", 30, start)
+            self.wait_for("BootScope:/> ", 30, self.text().index("DESKTOP CLOSED"))
 
     def monitor_cmd(self, command):
         self.monitor.sendall((command + "\n").encode())
