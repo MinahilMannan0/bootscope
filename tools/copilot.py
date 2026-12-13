@@ -228,7 +228,7 @@ def main():
 
     print("Booting BootScope...")
     vm = BootScopeVM(window=not args.headless, disk=None if args.no_disk else default_disk())
-    vm.wait_ready()
+    vm.wait_ready(text_mode=False)
     copilot = Copilot(vm, mock=args.mock)
     print("BootScope is ready. Type 'ask <question>' inside BootScope, or a question here (Ctrl+C quits).")
 

@@ -48,8 +48,11 @@ fn main() -> ExitCode {
     if flag("--headless") {
         qemu.args(["-display", "none", "-serial", "stdio"]);
     } else {
-        // Serial log goes to this terminal while the QEMU window is open.
-        qemu.args(["-serial", "stdio"]);
+        println!("BootScope opens in the QEMU window. Click inside it to use the mouse and keyboard.");
+        println!("(Ctrl+Alt+G releases the mouse. Add -- --serial to also see the serial log here.)");
+        if flag("--serial") {
+            qemu.args(["-serial", "stdio"]);
+        }
     }
 
     // `cargo run -- --fullscreen` starts QEMU in full screen (for presenting).

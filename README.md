@@ -52,22 +52,26 @@ The file `rust-toolchain.toml` pins the nightly Rust version and the bare-metal 
 
 ## Build and run
 
+**Easiest (Windows): double-click `start.bat`.** It updates, builds and opens BootScope.
+
 ```
 git clone https://github.com/MinahilMannan0/bootscope.git
 cd bootscope
 cargo run
 ```
 
-- Click inside the QEMU window to type. Press **Ctrl+Alt+G** to release the mouse.
+- BootScope opens **in the QEMU window, straight into the desktop**. Click inside the window to use
+  the mouse and keyboard; press **Ctrl+Alt+G** to release the mouse. **Esc** switches to the
+  full-screen text shell; `desktop` brings the desktop back.
 - Full screen for presentations: `cargo run -- --fullscreen` (leave with **Ctrl+Alt+F**).
 - No window, serial log in the terminal: `cargo run -- --headless`.
 - Automatic boot test (used by CI): `cargo run -- --boot-test`.
-- The kernel's serial log (COM1) is printed in the terminal while QEMU runs.
+- Also print the kernel's serial log (COM1) in the terminal: `cargo run -- --serial`.
 - The first run creates `target/bootscope-disk.img`, the data disk for your files (`--no-disk` skips it).
 
 ## Desktop
 
-Type `desktop`. Click icons to open apps, drag title bars to move windows, click the x to close.
+BootScope starts in the desktop (or type `desktop`). Click icons to open apps, drag title bars to move windows, click the x to close.
 The Terminal window runs the normal shell. Press **Esc** to return to text mode.
 
 ## Lab dashboard (browser)
