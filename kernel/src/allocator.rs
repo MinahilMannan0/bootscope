@@ -6,7 +6,7 @@
 //!
 //! How it works:
 //! 1. From the bootloader's memory map we pick the largest "Usable" RAM region.
-//! 2. We give (up to) 16 MiB of it to `linked_list_allocator`, which keeps a
+//! 2. We give (up to) 96 MiB of it to `linked_list_allocator`, which keeps a
 //!    linked list of free blocks: allocating takes a block out of the list,
 //!    freeing puts it back.
 
@@ -14,7 +14,8 @@ use crate::sysinfo::SystemInfo;
 use bootloader_api::info::MemoryRegionKind;
 use linked_list_allocator::LockedHeap;
 
-const MAX_HEAP_SIZE: u64 = 16 * 1024 * 1024;
+/// Pictures need room: one 1920 x 1080 screen is 8 MiB.
+const MAX_HEAP_SIZE: u64 = 96 * 1024 * 1024;
 
 /// `#[global_allocator]` tells Rust: use this for every Vec/String/Box.
 #[global_allocator]
@@ -34,7 +35,8 @@ pub fn init(info: &SystemInfo) -> Option<(u64, u64)> {
     if start >= region.end {
         return None;
     }
-    let size = (region.end - start).min(MAX_HEAP_SIZE);
+    // Leave a quarter of the region for page frames (user programs).
+    let size = ((region.end - start) / 4 * 3).min(MAX_HEAP_SIZE) & !0xFFF;
 
     // SAFETY: the bootloader reported this RAM as unused ("Usable"), and it maps
     // all physical memory at `offset`, so offset + start is a valid address we

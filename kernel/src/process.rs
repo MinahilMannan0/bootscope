@@ -22,6 +22,7 @@
 //! | 3   | getpid    | -                          | process id         |
 //! | 4   | uptime    | -                          | ticks since boot   |
 
+use crate::activity::{log, Kind};
 use crate::memory;
 use crate::thread::{self, Context};
 use core::arch::naked_asm;
@@ -330,6 +331,10 @@ pub fn take_fault(id: u32) -> Option<(&'static str, u64)> {
 /// Called by exception handlers when ring-3 code faults: kill that process.
 pub fn fault(reason: &'static str, addr: u64) -> ! {
     let id = thread::current_id();
+    log(Kind::Blocked, format_args!("Process {id} {} and was stopped. Nothing else was harmed.",
+        if reason.contains("kernel memory") { "tried to read kernel memory" }
+        else if reason.contains("privileged") { "used an instruction only the kernel may use" }
+        else { "used memory it does not own" }));
     {
         let mut faults = FAULTS.lock();
         if let Some(slot) = faults.iter_mut().find(|f| f.is_none()) {
@@ -358,7 +363,10 @@ extern "C" fn syscall_dispatch(rsp: u64) -> u64 {
     let ctx = unsafe { &mut *(rsp as *mut Context) };
     let (number, a1, a2) = (ctx.rax, ctx.rdi, ctx.rsi);
     ctx.rax = match number {
-        0 => thread::exit(a1 as i64),
+        0 => {
+            log(Kind::Syscall, format_args!("Process {} asked to exit (system call 0)", thread::current_id()));
+            thread::exit(a1 as i64)
+        }
         1 => {
             if user_range_ok(a1, a2) && memory::with(|m| {
                 // Check every page of the buffer is mapped for the user.
@@ -373,6 +381,8 @@ extern "C" fn syscall_dispatch(rsp: u64) -> u64 {
                 // SAFETY: range checked above, and this process's table is active.
                 let data = unsafe { core::slice::from_raw_parts(a1 as *const u8, a2 as usize) };
                 push_output(data);
+                log(Kind::Syscall, format_args!("Process {} asked the kernel to print: \"{}\"", thread::current_id(),
+                    core::str::from_utf8(data).unwrap_or("?").trim()));
                 a2
             } else {
                 u64::MAX // -1: bad pointer

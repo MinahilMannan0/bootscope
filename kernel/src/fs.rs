@@ -20,7 +20,7 @@ use core::fmt;
 const MAX_ENTRIES: usize = 128;
 const MAX_NAME_LEN: usize = 24;
 const MAX_PATH_LEN: usize = 120;
-const MAX_FILE_SIZE: usize = 4096;
+const MAX_FILE_SIZE: usize = 32 * 1024;
 const MAGIC: &[u8; 4] = b"BSFS";
 const VERSION: u8 = 1;
 
@@ -56,7 +56,7 @@ impl fmt::Display for FsError {
             FsError::AlreadyExists => "already exists",
             FsError::InvalidName => "invalid name (use letters, digits, '.', '_', '-'; max 24 per part)",
             FsError::TooManyFiles => "file system full (128 entries)",
-            FsError::FileTooLarge => "file too large (max 4096 bytes)",
+            FsError::FileTooLarge => "file too large (max 32 KiB)",
             FsError::IsDirectory => "is a directory",
             FsError::NotDirectory => "not a directory",
             FsError::NotEmpty => "directory not empty",

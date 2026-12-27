@@ -150,7 +150,7 @@ reading the kernel image for the integrity check, PIC/PIT programming, the panic
 framebuffer, and the deliberate fault in `crash yes`. Each has a `SAFETY:` comment explaining why it is
 acceptable.
 
-## 8. v0.5 subsystems
+## 8. Subsystems added in v0.5 and v1.0
 
 ### Paging (memory.rs)
 The bootloader maps all physical memory at a fixed offset, so every page table is reachable by
@@ -163,8 +163,8 @@ The timer vector points at a naked function, not an `x86-interrupt` handler:
 
 1. The CPU pushes SS, RSP, RFLAGS, CS, RIP.
 2. The entry pushes the 15 general registers, so the stack now holds a complete `Context`.
-3. It calls `schedule(rsp)`, which stores `rsp` in the current thread, picks the next ready thread
-   (round-robin; sleepers wake when their tick arrives) and returns that thread's saved `rsp`.
+3. It calls `schedule(rsp)`, which stores `rsp` in the current thread, picks the next thread
+   (the desktop first, the others round-robin; sleepers wake when their tick arrives) and returns that thread's saved `rsp`.
 4. The entry loads it, pops the 15 registers and `iretq`s into the other thread.
 
 A new thread gets a hand-made `Context` at the top of its own 64 KiB stack, so its first
@@ -183,13 +183,39 @@ kills only that process; its frames and page tables are freed by `reap` from the
 (28-bit LBA, polling). The file system keeps entries by full path; after every change it is written
 to disk in the BSFS format (header sector with magic, counts and an FNV-1a checksum, then entries).
 
-### Desktop (gui.rs, mouse.rs)
-Frames are drawn into a back buffer and copied to the screen in one pass. Windows are a list in
-z-order. The Terminal app gives the shell a `Console` whose "framebuffer" is a heap buffer, which
-is then copied into the window, so every shell command works there unchanged.
+### Graphics card (virtio/, pci.rs, display.rs)
+QEMU's `virtio-gpu` is found on the PCI bus. Requests go through a queue in RAM (a "virtqueue"):
+the kernel writes a message, rings a doorbell register and carries on without waiting. The desktop
+draws into normal memory; the card is told which rectangle changed (`TRANSFER_TO_HOST_2D`, then
+`RESOURCE_FLUSH`). The pointer is a separate 64 x 64 picture that the card moves itself.
+`virtio-tablet` reports exact positions by interrupt, so the pointer never drifts and the mouse can
+leave the window. Without these devices `display.rs` uses the VESA framebuffer and the PS/2 mouse.
+A panic resets the card, which brings the plain framebuffer back for the panic screen.
+
+### Desktop (desktop/, gfx.rs, theme.rs, wallpaper.rs)
+Each window keeps a finished picture of itself, redrawn only when its content changes. The desktop
+collects *damage* (changed rectangles) and paints only those, back to front: wallpaper, windows with
+shadows, top bar, dock, launcher, messages. Areas hidden behind a window are cut out first (`split`). When nothing
+changes, the CPU sleeps in `hlt`. `gfx.rs` draws anti-aliased shapes and text; fonts and icons are
+turned into pixels beforehand by `tools/assets/build_assets.py`. Apps implement the `App` trait.
+The Terminal gives the shell a `Console` that stores letters in a grid (`terminal.rs`).
+
+Measured in QEMU without hardware acceleration, 1280 x 720: v0.5 needed 144 ms for every frame.
+v1.0 needs about 6 ms to move a 720 x 520 window (10 ms with all ten apps open) and about 10 ms to
+repaint the whole screen. `tools/test_features.py` measures this on every push.
+Moving the pointer needs no drawing at all.
+
+### Activity (activity.rs)
+The kernel records important events in a fixed ring buffer (usable from interrupt handlers) and
+which thread had the CPU at each tick. The Activity app shows both.
+
+### Priority (thread.rs)
+After any other thread's turn the desktop goes next, and it gives the CPU back at once when it has
+nothing to do. The remaining threads share their turns round-robin. So the desktop stays quick
+however many threads are busy.
 
 ### Host link (serial.rs, hostlink.rs) and the tools
 Everything printed on the console is mirrored to COM1. The host sends lines starting with `@`:
-`@mouse x y b` (exact pointer for the dashboard), `@run cmd` (the copilot runs a shell command and
+`@mouse x y b` and `@wheel n` (pointer for the dashboard), `@open app`, `@bench` (frame time), `@run cmd` (the copilot runs a shell command and
 gets its output, ended by `@run-done`), `@answer`/`@answer-end` (the reply to `ask`). The Python
 tools in `tools/` drive QEMU through its monitor socket (keys, screenshots) and this serial link.

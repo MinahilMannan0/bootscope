@@ -9,10 +9,10 @@ Before submission, run every test again from a clean build and tick the last col
 kernel prints `BOOTSCOPE READY` on the serial port, and fails on a panic or after 120 seconds.
 GitHub Actions runs it on every push (`.github/workflows/boot-test.yml`).
 
-**Automatic feature tests:** `python3 tools/test_features.py` boots BootScope twice (with a fresh
-data disk) and checks 14 features from the outside, by typing commands and reading the serial port:
-paging demo, kernel threads and preemption, ring-3 programs and their faults, folders, the desktop
-(drawn frame, Esc), and files surviving a reboot. CI runs it after the boot test.
+**Automatic feature tests:** `python3 tools/test_features.py` boots four virtual
+machines and makes 24 checks from the outside, by typing, clicking and reading the serial port:
+paging demo, kernel threads and preemption, ring-3 programs and their faults, folders, files surviving
+a reboot, the desktop (speed, saving from the Editor, all apps at once) old hardware without virtio, and 1,500 random clicks and keys. CI runs it after the boot test.
 
 ## Build and boot
 
@@ -110,7 +110,7 @@ paging demo, kernel threads and preemption, ring-3 programs and their faults, fo
 | Boot animation was very slow with a busy-wait pause | Fixed in v0.4: pause uses timer ticks |
 | Backspace cannot move back across a wrapped line | Known limitation (input is limited to 64 characters) |
 
-## v0.5 features
+## v0.5 and v1.0 features
 
 | # | Test | Expected result | Result |
 |---|---|---|---|
@@ -122,9 +122,12 @@ paging demo, kernel threads and preemption, ring-3 programs and their faults, fo
 | P4 | `run spin`, `thread kill <id>` | Process stops; its frames are freed (`vm` frame count) | ☐ |
 | D1 | `mkdir a`, `cd a`, `write f.txt hi`, `cd ..`, `tree` | Folder and file shown; prompt shows `/a` while inside | ☐ |
 | D2 | `reboot`, then `cat a/f.txt` | File still there (data disk) | ☐ |
-| G1 | `desktop` | Desktop with Monitor and Terminal windows, icons and taskbar | ☐ |
-| G2 | Drag a title bar; click x; click icons | Window moves; closes; apps open | ☐ |
+| G1 | Start BootScope | Splash screen, then the desktop with Learn and Activity | ☐ |
+| G2 | Drag a title bar; double-click it; drag it to an edge; click x; click dock icons | Window moves; maximizes; snaps; closes; apps open | ☐ |
 | G3 | Paint: pick a colour and draw | Lines follow the mouse | ☐ |
-| G4 | Esc | Back to the text shell | ☐ |
+| G4 | F12, then `desktop` | Text shell and back | ☐ |
+| G5 | Learn, Protection, Run 'evil' | Red message "Blocked by the kernel"; everything keeps working | ☐ |
+| G6 | Editor: type, Ctrl+S, restart from the menu | The file is still in Files | ☐ |
+| G7 | Resize the QEMU window | The desktop fills the new size | ☐ |
 | A1 | `ask hello` with `tools/copilot.py --mock` running | Copilot answer printed; prompt returns | ☐ |
 | A2 | `ask hello` with no copilot running | After 90 s: "No answer. Start the copilot..." | ☐ |

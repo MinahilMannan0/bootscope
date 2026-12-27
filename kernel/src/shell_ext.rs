@@ -127,6 +127,7 @@ fn vm_demo(console: &mut Console) {
         return err(console, format_args!("map failed: {e:?}"));
     }
     show_translation(console, "after map", DEMO);
+    crate::activity::log(crate::activity::Kind::Memory, format_args!("A free page of memory was mapped at address {DEMO:#x}"));
 
     let message = b"Hello from a freshly mapped page!";
     // SAFETY: we just mapped this page writable; nothing else uses it.
@@ -137,6 +138,7 @@ fn vm_demo(console: &mut Console) {
     label(console, "wrote and read", format_args!("\"{}\"", core::str::from_utf8(text).unwrap_or("?")));
 
     memory::with(|m| m.unmap_range(virt, 1));
+    crate::activity::log(crate::activity::Kind::Memory, format_args!("The page was given back"));
     show_translation(console, "after unmap", DEMO);
     ok(console, format_args!("  Frame returned to the allocator. Touching {DEMO:#x} now would page-fault."));
 }

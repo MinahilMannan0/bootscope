@@ -23,3 +23,15 @@ pub unsafe fn write_port(port: u16, value: u8) {
 pub unsafe fn write_port_u16(port: u16, value: u16) {
     asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags));
 }
+
+/// Read four bytes from an I/O port (PCI configuration uses 32-bit access).
+pub unsafe fn read_port_u32(port: u16) -> u32 {
+    let value: u32;
+    asm!("in eax, dx", out("eax") value, in("dx") port, options(nomem, nostack, preserves_flags));
+    value
+}
+
+/// Write four bytes to an I/O port.
+pub unsafe fn write_port_u32(port: u16, value: u32) {
+    asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack, preserves_flags));
+}

@@ -28,7 +28,7 @@ from bootscope_vm import BootScopeVM, default_disk  # noqa: E402
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "dashboard.html")
 # Browser key names -> QEMU sendkey names.
 SPECIAL_KEYS = {
-    "Enter": "ret", "Backspace": "backspace", "Escape": "esc", "ArrowUp": "up",
+    "Enter": "ret", "Backspace": "backspace", "Escape": "esc", "F12": "f12", "ArrowUp": "up",
     "ArrowDown": "down", "ArrowLeft": "left", "ArrowRight": "right", "Tab": "tab",
 }
 
@@ -120,6 +120,9 @@ class Handler(BaseHTTPRequestHandler):
                 if key:
                     lab.vm.key(key)
             elif self.path == "/command":
+                # On the desktop, commands belong in the Terminal window.
+                lab.vm.send_serial("@open Terminal\n")
+                time.sleep(0.3)
                 lab.vm.type(str(data.get("command", ""))[:200] + "\n")
             elif self.path == "/mouse":
                 x, y, b = int(data["x"]), int(data["y"]), int(data.get("buttons", 0))

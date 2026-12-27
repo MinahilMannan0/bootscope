@@ -2,9 +2,9 @@
 
 **BootScope** is a small educational operating system written in Rust for my Operating Systems course.
 It is a real kernel: it boots in the QEMU emulator, talks directly to the (emulated) hardware, and
-provides an interactive command-line shell. It is not a simulation and not a normal Windows program.
+draws its own desktop with windows and apps. It is not a simulation and not a normal Windows program.
 
-Version: **0.5.0** · Website: [`docs/index.html`](docs/index.html) (GitHub Pages ready)
+Version: **1.0.0** · Website: [`docs/index.html`](docs/index.html) (GitHub Pages ready)
 
 ![BootScope desktop](docs/screenshots/desktop.png)
 
@@ -12,16 +12,18 @@ Version: **0.5.0** · Website: [`docs/index.html`](docs/index.html) (GitHub Page
 
 | Area | What BootScope does |
 |---|---|
-| Boot | Boots from a BIOS disk image via the `bootloader` crate; 15-step boot log with a progress bar |
+| Boot | Boots from a BIOS disk image via the `bootloader` crate; splash screen with a progress bar over 16 steps |
 | CPU set-up | Own GDT with kernel and user segments; TSS with a separate double-fault stack and RSP0 for ring 3 |
 | Interrupts | IDT with CPU-exception handlers; 8259 PIC; PIT timer at 100 Hz; keyboard (IRQ 1) and mouse (IRQ 12) |
 | Paging | Frame allocator over the memory map, page-table mapper, `vm` page-table walks and a map/unmap demo |
-| Heap | 16 MiB kernel heap (`Vec`, `String`, `Box`) |
+| Heap | Kernel heap of up to 96 MiB (`Vec`, `String`, `Box`) |
 | Preemptive threads | Timer interrupt saves all registers and switches threads round-robin every 10 ms; sleep, yield, kill |
 | User mode | Ring-3 processes with their own level-4 page table; `int 0x80` system calls; faulting programs are killed, not the kernel |
 | Disk | ATA PIO driver for a second disk image |
 | File system | Folders (`mkdir`, `cd`, `pwd`, `tree`), relative paths, saved to disk in the BSFS format after every change |
-| Desktop | Back-buffered windowing system: draggable windows, icons, taskbar; apps Terminal, System Monitor, Files, Paint, About |
+| Graphics | virtio-gpu driver with a hardware pointer, anti-aliased fonts and shapes, only changed areas are redrawn |
+| Desktop | Dock, launcher with search (Ctrl+Space), snapping, resizing, dark and light mode, accents, wallpapers, notifications |
+| Apps | Learn, Activity, Terminal, Files, Editor, Paint, Monitor, Calculator, Snake, Settings |
 | Shell | 40+ commands, Up/Down history, prompt shows the current folder |
 | Host link | Serial port (COM1) carries the screen text to the host and `@` commands from it |
 | AI copilot | `ask <question>`: Claude (on the host) runs shell commands and reads the kernel source to answer |
@@ -60,19 +62,32 @@ cd bootscope
 cargo run
 ```
 
-- BootScope opens **in the QEMU window, straight into the desktop**. Click inside the window to use
-  the mouse and keyboard; press **Ctrl+Alt+G** to release the mouse. **Esc** switches to the
-  full-screen text shell; `desktop` brings the desktop back.
+- BootScope opens **in the QEMU window, straight into the desktop**. Just move the mouse
+  into it, nothing gets captured. **F12** switches to the full-screen text shell; `desktop` brings the desktop back.
 - Full screen for presentations: `cargo run -- --fullscreen` (leave with **Ctrl+Alt+F**).
 - No window, serial log in the terminal: `cargo run -- --headless`.
 - Automatic boot test (used by CI): `cargo run -- --boot-test`.
 - Also print the kernel's serial log (COM1) in the terminal: `cargo run -- --serial`.
 - The first run creates `target/bootscope-disk.img`, the data disk for your files (`--no-disk` skips it).
 
+- Use hardware acceleration if available: `cargo run -- --accel` (on Windows, first enable
+  "Windows Hypervisor Platform" in "Turn Windows features on or off").
+
 ## Desktop
 
-BootScope starts in the desktop (or type `desktop`). Click icons to open apps, drag title bars to move windows, click the x to close.
-The Terminal window runs the normal shell. Press **Esc** to return to text mode.
+Two windows open at the start. **Learn** explains every part of the system with buttons that make it
+happen. **Activity** shows which thread has the CPU and lists what the kernel does, in plain language.
+
+| Do this | To |
+|---|---|
+| Click an icon in the dock | Open an app; click again to hide it |
+| Click BootScope at the top left, or Ctrl+Space | Open the launcher; type to search |
+| Drag a title bar; to the top, left or right edge | Move; maximize or fill half the screen |
+| Double-click a title bar | Maximize and back |
+| Drag the bottom right corner | Resize |
+| Ctrl+Tab, Ctrl+W, Ctrl+S | Next window, close window, save in the Editor |
+| Sun or moon at the top right | Light or dark mode |
+| F12 | Full-screen text mode (`desktop` returns) |
 
 ## Lab dashboard (browser)
 
@@ -99,7 +114,7 @@ Inside BootScope type for example `ask why was evil killed?`. The copilot (Claud
 
 ```
 cargo run -- --boot-test          # boots headless, waits for the shell
-python3 tools/test_features.py    # 14 checks: paging, threads, user mode, desktop, disk...
+python3 tools/test_features.py    # 24 checks: paging, threads, user mode, desktop, disk...
 ```
 
 GitHub Actions runs both on every push.
@@ -139,13 +154,17 @@ crash stack
 | `kernel/src/ata.rs` | ATA PIO disk driver |
 | `kernel/src/fs.rs` | File system with folders and the BSFS disk format |
 | `kernel/src/storage.rs` | Loading and saving the file system |
-| `kernel/src/gui.rs` | Desktop and its apps |
-| `kernel/src/mouse.rs` | PS/2 mouse |
+| `kernel/src/desktop/` | Window system (`mod.rs`), controls (`ui.rs`) and one file per app (`apps/`) |
+| `kernel/src/gfx.rs`, `theme.rs`, `wallpaper.rs` | Drawing, colours, painted wallpapers |
+| `kernel/src/virtio/`, `pci.rs`, `display.rs` | Graphics card and pointer drivers, PCI bus, screen output |
+| `kernel/src/activity.rs` | Record of kernel events and of who used the CPU |
+| `kernel/src/splash.rs`, `terminal.rs` | Boot screen, text grid of the Terminal window |
+| `kernel/src/mouse.rs` | PS/2 mouse (used when there is no virtio pointer) |
 | `kernel/src/serial.rs` | COM1 serial port |
 | `kernel/src/hostlink.rs` | `@` commands from the host (mouse, copilot) |
 | `kernel/src/shell.rs`, `shell_ext.rs` | Shell and commands |
 | `kernel/src/console.rs`, `statusbar.rs`, `panic_screen.rs` | Text console, status bar, panic screen |
-| `kernel/src/keyboard.rs` | Scancodes to keys (incl. arrows and Esc) |
+| `kernel/src/keyboard.rs` | Scancodes to keys (arrows, Ctrl, Caps Lock, F12) |
 | `kernel/src/task.rs` | Cooperative tasks |
 | `kernel/src/sysinfo.rs`, `rtc.rs`, `integrity.rs`, `power.rs`, `port.rs` | System info, clock, integrity demo, power, I/O ports |
 | `build.rs` | Builds the bootable disk image and the known-good kernel hash |
@@ -159,6 +178,11 @@ crash stack
 - [TESTING.md](TESTING.md): test cases and results
 - [PROGRESS.md](PROGRESS.md): milestones, limitations and future work
 - [SIX_CS.md](SIX_CS.md): how the project addresses the six Cs
+
+## Third-party material
+
+Fonts: Inter and JetBrains Mono (SIL Open Font License). Icons: Lucide (ISC). The licences are in
+`kernel/assets/licenses/`. `tools/assets/build_assets.py` converts them for the kernel.
 
 ## Not implemented
 

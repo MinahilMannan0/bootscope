@@ -50,6 +50,8 @@ pub fn save(fs: &RamFs) -> Result<usize, &'static str> {
     for (i, chunk) in bytes.chunks(CHUNK * SECTOR_SIZE).enumerate() {
         ata::write((i * CHUNK) as u64, chunk)?;
     }
+    crate::activity::log(crate::activity::Kind::Disk,
+        format_args!("Files written to the hard disk: {} sectors, so they survive a restart", bytes.len() / SECTOR_SIZE));
     Ok(bytes.len())
 }
 

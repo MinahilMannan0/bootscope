@@ -26,6 +26,10 @@
 | 0.5 | PS/2 mouse and a windowed desktop (`desktop`) | Device drivers, double buffering, window management |
 | 0.5 | Host link over COM1, AI copilot (`ask`), browser dashboard | Host/guest protocols, tool-using AI agents |
 | 0.5 | Automated feature tests in CI (`tools/test_features.py`) | Testing an OS from the outside |
+| 1.0 | PCI bus, virtio graphics card with hardware pointer, virtio tablet | Device drivers, DMA, shared queues, interrupts |
+| 1.0 | New desktop: damage tracking, window pictures, dock, launcher, themes, live resizing | Compositing, performance measurement |
+| 1.0 | Ten apps, including Activity (live view of the scheduler and system calls) and Learn | Making the kernel visible |
+| 1.0 | The desktop has priority in the scheduler; idle time is measured | Priorities, responsiveness |
 
 Mid-lab requirements (all met): builds, boots in QEMU, startup screen, console output, keyboard input,
 shell prompt, at least four commands, OS concepts explained, modular source code, setup and testing docs.
@@ -37,10 +41,11 @@ shell prompt, at least four commands, OS concepts explained, modular source code
 - **User programs are built in:** five small assembly programs embedded in the kernel; there is no
   program loader for ELF files on disk yet.
 - **File system format is our own (BSFS)**, rewritten in full after each change; it is not FAT and
-  has limits (128 entries, 4 KiB per file).
-- **Desktop terminal:** a new terminal window starts empty; text-mode output is not carried over.
+  has limits (128 entries, 32 KiB per file).
+- **Desktop apps are part of the kernel** and run on one thread; only the demo programs run in user mode.
+- **Paint pictures** stay in memory until BootScope is switched off; they cannot be saved to a file.
 - **Shutdown is QEMU-specific:** real hardware would need an ACPI driver.
-- **Keyboard:** US layout only; Left/Right arrows, Ctrl, Alt and function keys are ignored.
+- **Keyboard:** US layout only; the shell's command line has no Left/Right editing (the Editor does).
 - **Integrity check is educational:** FNV-1a is not cryptographic and the check runs inside the kernel
   it is checking; real systems use Secure Boot with signatures verified by firmware.
 - **Clock:** CMOS year is assumed to be 20xx.

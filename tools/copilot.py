@@ -54,7 +54,7 @@ TOOLS = [
         "name": "run_command",
         "description": "Run one BootScope shell command in the live OS and return its text "
                        "output. The student sees it run on screen. Not allowed: reboot, "
-                       "shutdown, crash, desktop, ask.",
+                       "shutdown, crash, desktop, textmode, ask.",
         "input_schema": {
             "type": "object",
             "properties": {"command": {"type": "string", "description": "e.g. 'threads' or 'vm demo'"}},
