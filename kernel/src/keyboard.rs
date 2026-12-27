@@ -14,21 +14,36 @@ pub enum Key {
     Backspace,
     Up,
     Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Delete,
+    Tab,
     Escape,
+    /// A letter, space or Tab ('\t') pressed together with Ctrl.
+    Ctrl(char),
+    /// The Windows / Command key.
+    Super,
+    F12,
 }
 
 pub struct Keyboard {
     shift: bool,    // is a Shift key currently held down?
+    ctrl: bool,     // is a Ctrl key held down?
+    caps: bool,     // is Caps Lock on?
     extended: bool, // was the previous byte the 0xE0 prefix of an extended key?
 }
 
 impl Keyboard {
     pub fn new() -> Self {
-        Keyboard { shift: false, extended: false }
+        Keyboard { shift: false, ctrl: false, caps: false, extended: false }
     }
 
     /// Turn a scancode into a Key. Returns None for keys we ignore
-    /// (key releases, Ctrl, Left/Right, F-keys, ...).
+    /// (key releases, Alt, most F-keys, ...).
     pub fn handle_scancode(&mut self, scancode: u8) -> Option<Key> {
         // Arrow keys send two bytes: 0xE0, then the key code.
         if scancode == 0xE0 {
@@ -39,6 +54,24 @@ impl Keyboard {
             return match scancode {
                 0x48 => Some(Key::Up),
                 0x50 => Some(Key::Down),
+                0x4B => Some(Key::Left),
+                0x4D => Some(Key::Right),
+                0x47 => Some(Key::Home),
+                0x4F => Some(Key::End),
+                0x49 => Some(Key::PageUp),
+                0x51 => Some(Key::PageDown),
+                0x53 => Some(Key::Delete),
+                0x5B | 0x5C => Some(Key::Super),
+                0x1C => Some(Key::Enter), // on the number pad
+                0x35 => Some(Key::Char('/')),
+                0x1D => {
+                    self.ctrl = true; // right Ctrl
+                    None
+                }
+                0x9D => {
+                    self.ctrl = false;
+                    None
+                }
                 _ => None, // other extended keys (and all releases) are ignored
             };
         }
@@ -51,6 +84,20 @@ impl Keyboard {
                 self.shift = false; // left or right Shift released
                 return None;
             }
+            0x1D => {
+                self.ctrl = true;
+                return None;
+            }
+            0x9D => {
+                self.ctrl = false;
+                return None;
+            }
+            0x3A => {
+                self.caps = !self.caps;
+                return None;
+            }
+            0x0F => return Some(if self.ctrl { Key::Ctrl('\t') } else { Key::Tab }),
+            0x58 => return Some(Key::F12),
             0x1C => return Some(Key::Enter),
             0x01 => return Some(Key::Escape),
             0x0E => return Some(Key::Backspace),
@@ -60,7 +107,11 @@ impl Keyboard {
             return None; // any other key being released
         }
         let (normal, shifted) = scancode_to_chars(scancode)?;
-        Some(Key::Char(if self.shift { shifted } else { normal }))
+        if self.ctrl {
+            return Some(Key::Ctrl(normal));
+        }
+        let shift = self.shift != (self.caps && normal.is_ascii_alphabetic());
+        Some(Key::Char(if shift { shifted } else { normal }))
     }
 }
 
@@ -81,6 +132,11 @@ fn scancode_to_chars(scancode: u8) -> Option<(char, char)> {
         0x30 => ('b', 'B'), 0x31 => ('n', 'N'), 0x32 => ('m', 'M'), 0x33 => (',', '<'),
         0x34 => ('.', '>'), 0x35 => ('/', '?'),
         0x39 => (' ', ' '),
+        // Number pad (as digits)
+        0x47 => ('7', '7'), 0x48 => ('8', '8'), 0x49 => ('9', '9'), 0x4A => ('-', '-'),
+        0x4B => ('4', '4'), 0x4C => ('5', '5'), 0x4D => ('6', '6'), 0x4E => ('+', '+'),
+        0x4F => ('1', '1'), 0x50 => ('2', '2'), 0x51 => ('3', '3'), 0x52 => ('0', '0'),
+        0x53 => ('.', '.'), 0x37 => ('*', '*'),
         _ => return None,
     };
     Some(pair)

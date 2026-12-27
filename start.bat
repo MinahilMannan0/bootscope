@@ -27,7 +27,7 @@ if not errorlevel 1 (
 
 echo.
 echo Building BootScope. The first time this takes a few minutes...
-echo A QEMU window with the BootScope desktop will open. Click inside it to use it.
+echo The BootScope desktop opens in its own window. Just move the mouse into it.
 echo.
 cargo run
 if errorlevel 1 pause

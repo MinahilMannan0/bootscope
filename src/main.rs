@@ -19,12 +19,20 @@ fn main() -> ExitCode {
     println!("Known-good kernel hash (computed at build time): {}", env!("KERNEL_HASH"));
     println!("Kernel file size: {} bytes", env!("KERNEL_SIZE"));
 
-    let mut qemu = Command::new("qemu-system-x86_64");
-    qemu.arg("-drive")
-        .arg(format!("format=raw,file={bios_path},if=ide,index=0"))
+    let basic = |modern: bool| {
+        let mut qemu = Command::new("qemu-system-x86_64");
+        qemu.arg("-drive").arg(format!("format=raw,file={bios_path},if=ide,index=0"));
+        if modern {
+            // Devices made for virtual machines (kernel/src/virtio): a graphics card
+            // with its own mouse pointer, and a pointer that knows its exact place.
+            qemu.args(["-vga", "none", "-device", "virtio-vga,xres=1280,yres=720", "-device", "virtio-tablet-pci"]);
+        }
+        qemu.args(["-m", "512M", "-name", "BootScope"]);
         // Give the virtual clock chip your local time instead of UTC.
-        .arg("-rtc")
-        .arg("base=localtime");
+        qemu.args(["-rtc", "base=localtime"]);
+        qemu
+    };
+    let mut qemu = basic(true);
 
     // `cargo run -- --boot-test`: boot without a window, wait until the kernel
     // reports that the shell is ready, then stop. Used by CI.
@@ -32,6 +40,7 @@ fn main() -> ExitCode {
         return boot_test(qemu);
     }
 
+    let mut disk_args = Vec::new();
     // A second disk for the kernel's files, so they survive a reboot.
     // `--no-disk` starts without it (files then live in RAM only).
     if !flag("--no-disk") {
@@ -41,15 +50,30 @@ fn main() -> ExitCode {
             file.set_len(DISK_SIZE).expect("could not size the data disk image");
             println!("Created data disk: {}", disk.display());
         }
-        qemu.arg("-drive").arg(format!("format=raw,file={},if=ide,index=1", disk.display()));
+        disk_args = vec!["-drive".to_string(), format!("format=raw,file={},if=ide,index=1", disk.display())];
+        qemu.args(&disk_args);
+    }
+
+    // `cargo run -- --accel`: let the real processor run the kernel instead of
+    // emulating one. On Windows this needs the "Windows Hypervisor Platform"
+    // feature. If it is not available, QEMU falls back to emulation.
+    if flag("--accel") {
+        let fast = if cfg!(windows) { "whpx,kernel-irqchip=off" } else if cfg!(target_os = "macos") { "hvf" } else { "kvm" };
+        qemu.args(["-accel", fast, "-accel", "tcg"]);
     }
 
     // `cargo run -- --headless`: no window, serial log in this terminal.
     if flag("--headless") {
         qemu.args(["-display", "none", "-serial", "stdio"]);
     } else {
-        println!("BootScope opens in the QEMU window. Click inside it to use the mouse and keyboard.");
-        println!("(Ctrl+Alt+G releases the mouse. Add -- --serial to also see the serial log here.)");
+        println!("BootScope opens in its own window. Just move the mouse into it.");
+        println!("(Ctrl+Alt+F switches full screen on and off.)");
+        // SDL draws through the graphics card; other window types are the backup.
+        let backends = Command::new("qemu-system-x86_64").args(["-display", "help"]).output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        if backends.lines().any(|line| line.trim() == "sdl") {
+            qemu.args(["-display", "sdl"]);
+        }
         if flag("--serial") {
             qemu.args(["-serial", "stdio"]);
         }
@@ -61,7 +85,16 @@ fn main() -> ExitCode {
         qemu.arg("-full-screen");
     }
 
+    let started = std::time::Instant::now();
     match qemu.status() {
+        Ok(status) if !status.success() && started.elapsed() < Duration::from_secs(4) && !flag("--headless") => {
+            // This QEMU does not know the modern devices or the window type.
+            eprintln!("QEMU could not start with the fast graphics. Trying again with basic ones...");
+            match basic(false).args(&disk_args).status() {
+                Ok(status) if status.success() => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
+            }
+        }
         Ok(_) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("could not start QEMU: {err}");

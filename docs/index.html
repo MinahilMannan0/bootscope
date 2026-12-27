@@ -69,7 +69,7 @@
         <a class="btn" href="https://github.com/MinahilMannan0/bootscope">Source code</a>
       </div>
     </div>
-    <img class="shot" src="screenshots/desktop.png" alt="BootScope desktop with the System Monitor and Paint windows">
+    <img class="shot" src="screenshots/desktop.png" alt="BootScope desktop with the Learn and Activity windows">
   </div>
 
   <section id="features">
@@ -80,7 +80,7 @@
       <div class="card"><h3>Preemptive threads</h3><p>The timer interrupt saves every register and switches threads every 10 ms. <code>thread start hog</code> spins forever and the shell stays responsive.</p></div>
       <div class="card"><h3>User mode</h3><p>Ring-3 processes with their own address space and <code>int 0x80</code> system calls. A program that touches kernel memory is killed, not the kernel.</p></div>
       <div class="card"><h3>Disk and files</h3><p>An ATA driver and a file system with folders (<code>mkdir</code>, <code>cd</code>, <code>tree</code>) saved to a disk image, so files survive a reboot.</p></div>
-      <div class="card"><h3>Desktop</h3><p>PS/2 mouse, draggable windows, a taskbar, and apps: the shell in a terminal window, a live System Monitor, Files, Paint.</p></div>
+      <div class="card"><h3>Desktop</h3><p>A graphics card driver with a hardware pointer, smooth windows, a dock, a launcher, light and dark mode, and ten apps.</p></div>
       <div class="card"><h3>AI copilot</h3><p>Type <code>ask how does paging work?</code>. Claude runs shell commands and reads the kernel source to answer.</p></div>
       <div class="card"><h3>Exceptions</h3><p>IDT, PIC, keyboard and mouse IRQs, and a double-fault handler on its own stack: <code>crash stack</code> shows a clean panic screen.</p></div>
       <div class="card"><h3>Browser dashboard</h3><p>Control the running OS from a web page: live screen, keyboard and mouse, serial log, demo buttons and copilot chat.</p></div>
@@ -89,6 +89,20 @@
   </section>
 
   <section>
+    <div class="feature">
+      <div class="text">
+        <h3>Watch the kernel work</h3>
+        <p>The Activity app shows which thread has the CPU, and lists every program start, system call and blocked access in plain language.</p>
+      </div>
+      <img class="shot" src="screenshots/activity.png" alt="The Activity app with a timeline of threads and a list of events">
+    </div>
+    <div class="feature flip">
+      <div class="text">
+        <h3>Light and dark</h3>
+        <p>Wallpapers are painted by the kernel at any resolution. Text and shapes are anti-aliased, and only the parts of the screen that changed are redrawn.</p>
+      </div>
+      <img class="shot" src="screenshots/light.png" alt="BootScope in light mode with Settings and the Calculator">
+    </div>
     <div class="feature">
       <div class="text">
         <h3>Processes in ring 3</h3>
@@ -114,9 +128,9 @@
     <div class="feature flip">
       <div class="text">
         <h3>Booting</h3>
-        <p>Fifteen boot steps, from the bootloader handoff to the shell, each shown with what it set up.</p>
+        <p>Sixteen boot steps, from the bootloader handoff to the desktop, each shown on the splash screen.</p>
       </div>
-      <img class="shot" src="screenshots/boot.png" alt="BootScope boot log">
+      <img class="shot" src="screenshots/boot.png" alt="BootScope splash screen">
     </div>
   </section>
 
@@ -126,13 +140,13 @@
     <div class="layers">
       <div class="layer host"><b>Copilot / Dashboard</b><span>tools/copilot.py, tools/dashboard.py - Claude API, web UI</span></div>
       <div class="layer host"><b>Host link</b><span>COM1 serial: @ask, @answer, @run, @mouse (hostlink.rs)</span></div>
-      <div class="layer"><b>Desktop</b><span>gui.rs - back buffer, windows, Terminal, Monitor, Files, Paint</span></div>
+      <div class="layer"><b>Desktop</b><span>desktop/, gfx.rs - windows, damage tracking, ten apps</span></div>
       <div class="layer"><b>Shell</b><span>shell.rs, shell_ext.rs - 40+ commands</span></div>
       <div class="layer"><b>User processes</b><span>process.rs - ring 3, own page tables, int 0x80 system calls</span></div>
       <div class="layer"><b>Threads</b><span>thread.rs - timer-driven context switches, sleep, kill</span></div>
-      <div class="layer"><b>Memory</b><span>memory.rs, allocator.rs - frames, page tables, 16 MiB heap</span></div>
+      <div class="layer"><b>Memory</b><span>memory.rs, allocator.rs - frames, page tables, 96 MiB heap</span></div>
       <div class="layer"><b>Storage</b><span>ata.rs, fs.rs, storage.rs - ATA PIO, folders, BSFS on disk</span></div>
-      <div class="layer"><b>CPU and devices</b><span>gdt.rs, interrupts.rs - GDT/TSS, IDT, PIC, PIT, keyboard, mouse, serial, CMOS clock</span></div>
+      <div class="layer"><b>CPU and devices</b><span>gdt.rs, interrupts.rs - GDT/TSS, IDT, timer, keyboard, PCI, virtio graphics and pointer, serial, clock</span></div>
       <div class="layer"><b>Boot</b><span>bootloader 0.11 (BIOS) - long mode, framebuffer, memory map</span></div>
     </div>
   </section>

@@ -66,6 +66,10 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     }
     idt[KEYBOARD_VECTOR].set_handler_fn(keyboard_handler);
     idt[MOUSE_VECTOR].set_handler_fn(mouse_handler);
+    // PCI devices share these four lines; the firmware decides which one.
+    for (vector, handler) in PCI_LINES.iter().zip([pci_5, pci_9, pci_10, pci_11] as [extern "x86-interrupt" fn(InterruptStackFrame); 4]) {
+        idt[PIC_1_OFFSET + vector].set_handler_fn(handler);
+    }
     idt
 });
 
@@ -90,6 +94,20 @@ pub fn init() {
     x86_64::instructions::interrupts::enable(); // the `sti` instruction
 }
 
+const PCI_LINES: [u8; 4] = [5, 9, 10, 11];
+
+/// Let interrupts of a PCI device through the PIC.
+pub fn enable_irq(line: u8) {
+    if !PCI_LINES.contains(&line) {
+        return; // no handler: the device still works, checked on every timer tick
+    }
+    let (port, bit) = if line < 8 { (0x21, line) } else { (0xA1, line - 8) };
+    // SAFETY: the PIC mask registers; a 0 bit allows the interrupt.
+    x86_64::instructions::interrupts::without_interrupts(|| unsafe {
+        write_port(port, read_port(port) & !(1 << bit));
+    });
+}
+
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }
@@ -103,15 +121,34 @@ pub fn breakpoints() -> u64 {
 }
 
 /// Sleep until the next interrupt arrives (saves CPU time).
-/// Interrupts are disabled while we check for waiting keys, then `sti; hlt`
+/// Interrupts are disabled while we check for waiting input, then `sti; hlt`
 /// re-enables them and halts in one step, so no key press can be missed.
+/// If another thread has work to do, it gets the CPU instead of `hlt`.
 pub fn wait_for_interrupt() {
+    if !input_waiting() && crate::thread::others_ready() {
+        crate::thread::yield_now();
+        return;
+    }
     x86_64::instructions::interrupts::disable();
-    if has_scancode() {
+    if input_waiting() {
         x86_64::instructions::interrupts::enable();
     } else {
+        IDLE.store(true, Ordering::Relaxed);
         x86_64::instructions::interrupts::enable_and_hlt();
+        IDLE.store(false, Ordering::Relaxed);
     }
+}
+
+/// True while the CPU is halted because nobody has anything to do.
+static IDLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn is_idle() -> bool {
+    IDLE.load(Ordering::Relaxed)
+}
+
+/// Has the user pressed a key or moved the mouse since we last looked?
+pub fn input_waiting() -> bool {
+    has_scancode() || crate::virtio::input::pending() || crate::mouse::pending()
 }
 
 /// Wait for a number of timer ticks (1 tick = 10 ms).
@@ -182,6 +219,23 @@ extern "x86-interrupt" fn mouse_handler(_frame: InterruptStackFrame) {
     let byte = unsafe { read_port(0x60) };
     crate::mouse::handle_byte(byte);
     unsafe { PICS.lock().notify_end_of_interrupt(MOUSE_VECTOR) };
+}
+
+fn pci_interrupt(line: u8) {
+    crate::virtio::input::on_interrupt();
+    unsafe { PICS.lock().notify_end_of_interrupt(PIC_1_OFFSET + line) };
+}
+extern "x86-interrupt" fn pci_5(_frame: InterruptStackFrame) {
+    pci_interrupt(5);
+}
+extern "x86-interrupt" fn pci_9(_frame: InterruptStackFrame) {
+    pci_interrupt(9);
+}
+extern "x86-interrupt" fn pci_10(_frame: InterruptStackFrame) {
+    pci_interrupt(10);
+}
+extern "x86-interrupt" fn pci_11(_frame: InterruptStackFrame) {
+    pci_interrupt(11);
 }
 
 /// Breakpoint (`int3`): harmless; we count it and continue.

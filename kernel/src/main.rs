@@ -6,11 +6,14 @@
 // `alloc` gives us Vec, String and Box once the heap is set up.
 extern crate alloc;
 
+mod activity;
 mod allocator;
 mod ata;
 mod console;
+mod desktop;
+mod display;
 mod fs;
-mod gui;
+mod gfx;
 mod hostlink;
 mod gdt;
 mod integrity;
@@ -19,6 +22,7 @@ mod keyboard;
 mod memory;
 mod mouse;
 mod panic_screen;
+mod pci;
 mod port;
 mod power;
 mod process;
@@ -26,11 +30,16 @@ mod rtc;
 mod serial;
 mod shell;
 mod shell_ext;
+mod splash;
 mod statusbar;
 mod storage;
 mod sysinfo;
 mod task;
+mod terminal;
+mod theme;
 mod thread;
+mod virtio;
+mod wallpaper;
 
 use alloc::boxed::Box;
 use bootloader_api::config::{BootloaderConfig, Mapping};
@@ -46,20 +55,11 @@ use task::{ClockTask, CursorTask, Scheduler};
 const OS_NAME: &str = "BootScope";
 const OS_VERSION: &str = env!("CARGO_PKG_VERSION"); // taken from kernel/Cargo.toml
 
-const BANNER: &str = r#"
- ____              _   ____
-| __ )  ___   ___ | |_/ ___|  ___ ___  _ __   ___
-|  _ \ / _ \ / _ \| __\___ \ / __/ _ \| '_ \ / _ \
-| |_) | (_) | (_) | |_ ___) | (_| (_) | |_) |  __/
-|____/ \___/ \___/ \__|____/ \___\___/| .__/ \___|
-                                      |_|
-"#;
-
 /// Number of boot steps, for the progress bar.
-const BOOT_STEPS: usize = 15;
+const BOOT_STEPS: usize = 16;
 /// Pause after each boot step, in timer ticks (1 tick = 10 ms), so people can
-/// read the boot log. Increase for a slower boot animation.
-const BOOT_PAUSE_TICKS: u64 = 15;
+/// follow the splash screen. Increase for a slower boot animation.
+const BOOT_PAUSE_TICKS: u64 = 5;
 /// Before the timer runs we can only busy-wait; this is a short spin count.
 const EARLY_PAUSE_SPINS: u64 = 1_000_000;
 
@@ -97,7 +97,8 @@ impl BootLog {
         console.set_color(Color::TEXT);
         let _ = writeln!(console, "{message}");
         self.step += 1;
-        statusbar::draw_boot(console, self.step, BOOT_STEPS);
+        activity::log(activity::Kind::System, message);
+        splash::step(console, message, self.step, BOOT_STEPS);
         pause();
     }
 }
@@ -129,14 +130,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     let buffer = framebuffer.buffer_mut();
     panic_screen::register(buffer, fb_info);
     let mut console = Console::new(buffer, fb_info);
-    console.clear_all();
-    statusbar::draw_boot(&mut console, 0, BOOT_STEPS);
-
-    console.set_color(Color::ACCENT);
-    let _ = write!(console, "{BANNER}");
-    console.set_color(Color::DIM);
-    let _ = writeln!(console, "  {OS_NAME} v{OS_VERSION} - educational operating system\n");
-    pause();
+    splash::start(&mut console);
+    console.muted = true;
 
     let mut log = BootLog { step: 0 };
 
@@ -197,6 +192,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             let frames = memory::with(|m| m.frames.total());
             log.ok(&mut console, format_args!(
                 "Paging ready: frame allocator with {} free 4 KiB frames, page-table mapper", frames));
+            virtio::init(physical_memory_offset.unwrap_or(0));
             match process::init() {
                 Some(index) => log.ok(&mut console, format_args!(
                     "User mode ready: ring 3 segments, int 0x80 system calls, user space at L4 slot {index}")),
@@ -260,18 +256,18 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     let mut keyboard = Keyboard::new();
     log.ok(&mut console, format_args!("Keyboard ready (PS/2, interrupt-driven on IRQ 1); mouse {}",
         if mouse::present() { "ready on IRQ 12" } else { "not found" }));
+    if virtio::input::init() {
+        log.ok(&mut console, format_args!("Pointer ready (virtio-tablet: exact positions, interrupt-driven)"));
+    } else {
+        log.ok(&mut console, format_args!("No virtio pointer: using the PS/2 mouse"));
+    }
     log.ok(&mut console, format_args!("Command shell ready"));
 
-    console.set_color(Color::ACCENT);
-    let _ = writeln!(console, "\n  Welcome to BootScope! Type 'help' to see the commands, 'desktop' for the desktop.\n");
-    shell.prompt(&mut console);
     // Automated boot tests wait for this exact line on the serial port.
     serial_println!("BOOTSCOPE READY");
 
-    // Start straight in the desktop (Esc goes to the full-screen shell).
-    if mouse::present() {
-        shell.desktop_request = true;
-    }
+    // Start straight in the desktop (F12 goes to the full-screen shell).
+    shell.desktop_request = true;
 
     // Main loop: handle queued key presses, give every task a turn, then sleep
     // until the next interrupt - unless a task (like `primes`) needs the CPU.
@@ -284,7 +280,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         }
         if shell.desktop_request {
             shell.desktop_request = false;
-            gui::run(&mut console, &mut shell, &mut scheduler, &info, &mut keyboard);
+            desktop::run(&mut console, &mut shell, &mut scheduler, &info, &mut keyboard);
         }
         while let Some(event) = hostlink::poll() {
             let mut kernel = Kernel { console: &mut console, info: &info, scheduler: &mut scheduler };

@@ -3,7 +3,7 @@
 //! The older `task.rs` scheduler is COOPERATIVE: a task runs until it chooses
 //! to return. Here the TIMER decides. 100 times per second the timer interrupt
 //! fires; its handler saves every register of the running thread on that
-//! thread's own stack, picks the next ready thread (round-robin), switches the
+//! thread's own stack, picks the next ready thread, switches the
 //! stack pointer to that thread's stack, restores its registers and returns
 //! into it with `iretq`. No thread has to cooperate - even an endless loop
 //! (`thread start hog`) cannot freeze the shell.
@@ -17,6 +17,7 @@
 //! * Code outside interrupts touches the table only with interrupts disabled.
 //! * Dead threads' stacks are freed later by `reap`, from the shell thread.
 
+use crate::activity::{log, Kind};
 use crate::gdt;
 use alloc::boxed::Box;
 use alloc::vec;
@@ -71,12 +72,14 @@ impl Thread {
 struct Scheduler {
     threads: [Option<Thread>; MAX_THREADS],
     current: usize,
+    last_other: usize, // slot of the last thread that ran, besides thread 0
     next_id: u32,
 }
 
 static SCHED: Mutex<Scheduler> = Mutex::new(Scheduler {
     threads: [const { None }; MAX_THREADS],
     current: 0,
+    last_other: 0,
     next_id: 1,
 });
 pub static CONTEXT_SWITCHES: AtomicU64 = AtomicU64::new(0);
@@ -129,6 +132,13 @@ pub fn spawn_with(name: &'static str, mut ctx: Context, cr3: Option<u64>, user: 
         Some(id)
     });
     drop(stack); // only non-empty if the table was full
+    if let Some(id) = id {
+        if user {
+            log(Kind::Program, format_args!("Program '{name}' started as process {id}, in its own protected memory"));
+        } else {
+            log(Kind::Thread, format_args!("Thread {id} '{name}' started; the CPU is now shared with it"));
+        }
+    }
     id
 }
 
@@ -185,7 +195,16 @@ pub fn kill(id: u32) -> Result<&'static str, &'static str> {
             .ok_or("no such thread")?;
         thread.state = State::Dead;
         thread.exit_code = Some(-1);
+        log(Kind::Thread, format_args!("Thread {id} '{}' was stopped by you", thread.name));
         Ok(thread.name)
+    })
+}
+
+/// Is any thread besides the current one ready to run?
+pub fn others_ready() -> bool {
+    without_interrupts(|| {
+        let sched = SCHED.lock();
+        sched.threads.iter().enumerate().any(|(i, t)| i != sched.current && t.as_ref().is_some_and(|t| t.state == State::Ready))
     })
 }
 
@@ -265,13 +284,25 @@ fn schedule(rsp: u64, timer: bool) -> u64 {
             }
         }
     }
-    // Round-robin: the next Ready thread after the current one.
+    if timer {
+        let id = sched.threads[cur].as_ref().map_or(0, |t| t.id as u8);
+        crate::activity::ran(if cur == 0 && crate::interrupts::is_idle() { crate::activity::IDLE } else { id });
+    }
+    // Priority: after any other thread's turn, thread 0 (the desktop) goes next.
+    // It gives the CPU back at once if it has nothing to do, so this costs
+    // little, and the computer feels quick however many threads are busy.
+    // The others take turns round-robin, starting after the last one that ran.
     let mut next = cur;
-    for step in 1..=MAX_THREADS {
-        let i = (cur + step) % MAX_THREADS;
-        if sched.threads[i].as_ref().is_some_and(|t| t.state == State::Ready) {
-            next = i;
-            break;
+    if cur != 0 {
+        sched.last_other = cur;
+        next = 0;
+    } else {
+        for step in 1..MAX_THREADS {
+            let i = (sched.last_other + step - 1) % (MAX_THREADS - 1) + 1; // slots 1..MAX
+            if sched.threads[i].as_ref().is_some_and(|t| t.state == State::Ready) {
+                next = i;
+                break;
+            }
         }
     }
     // Nothing else is ready and the current thread cannot run: fall back to

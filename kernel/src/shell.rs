@@ -46,13 +46,15 @@ pub struct Shell {
     fs: RamFs,
     /// Set by the `desktop` command; the main loop then starts the GUI.
     pub desktop_request: bool,
+    /// Set by the `textmode` command; the desktop then closes.
+    pub textmode_request: bool,
     /// When `ask` is waiting for the copilot: (start tick, answer started?).
     asking: Option<(u64, bool)>,
 }
 
 impl Shell {
     pub fn new(fs: RamFs) -> Self {
-        Shell { input: Line::EMPTY, history: [Line::EMPTY; HISTORY_SIZE], history_count: 0, browse: 0, fs, desktop_request: false, asking: None }
+        Shell { input: Line::EMPTY, history: [Line::EMPTY; HISTORY_SIZE], history_count: 0, browse: 0, fs, desktop_request: false, textmode_request: false, asking: None }
     }
 
     /// Show output from user programs and report finished threads, then
@@ -106,7 +108,8 @@ impl Shell {
     pub fn host_event(&mut self, event: crate::hostlink::HostEvent, k: &mut Kernel) {
         use crate::hostlink::HostEvent;
         match event {
-            HostEvent::Mouse { .. } => {} // only meaningful on the desktop
+            // These only mean something on the desktop.
+            HostEvent::Mouse { .. } | HostEvent::Wheel(_) | HostEvent::Open(_) | HostEvent::Bench => {}
             HostEvent::Answer(text) => {
                 if let Some((_, started)) = self.asking.as_mut() {
                     if !*started {
@@ -128,7 +131,7 @@ impl Shell {
                 k.console.set_color(Color::DIM);
                 let _ = writeln!(k.console, "copilot runs> {command}");
                 k.console.set_color(Color::TEXT);
-                if matches!(name, "reboot" | "shutdown" | "crash" | "desktop" | "ask") {
+                if matches!(name, "reboot" | "shutdown" | "crash" | "desktop" | "textmode" | "ask") {
                     error(k.console, format_args!("(refused: '{name}' is not allowed for the copilot)"));
                 } else {
                     self.execute(command.trim(), k);
@@ -151,6 +154,26 @@ impl Shell {
 
     pub fn fs(&self) -> &RamFs {
         &self.fs
+    }
+
+    /// Run a command as if the user had typed it (buttons in the desktop).
+    pub fn type_command(&mut self, command: &str, k: &mut Kernel) {
+        self.replace_input(Line::EMPTY, k.console);
+        for c in command.chars() {
+            self.handle_key(Key::Char(c), k);
+        }
+        self.handle_key(Key::Enter, k);
+    }
+
+    /// Change the files, then save them to disk (used by the desktop apps).
+    pub fn change_files<R>(&mut self, change: impl FnOnce(&mut RamFs) -> Result<R, crate::fs::FsError>)
+        -> Result<R, crate::fs::FsError>
+    {
+        let result = change(&mut self.fs)?;
+        if crate::storage::present() {
+            let _ = crate::storage::save(&self.fs);
+        }
+        Ok(result)
     }
 
     pub fn prompt(&self, console: &mut Console) {
@@ -197,7 +220,7 @@ impl Shell {
                 let line = if self.browse == self.history_count { Line::EMPTY } else { self.history[self.browse] };
                 self.replace_input(line, k.console);
             }
-            Key::Up | Key::Down | Key::Escape => {} // nothing to do here
+            _ => {} // the other keys mean nothing to the shell
         }
     }
 
@@ -216,6 +239,7 @@ impl Shell {
             return; // empty line: just show a new prompt
         }
         self.save_to_history(text);
+        crate::activity::log(crate::activity::Kind::System, format_args!("You ran the command: {text}"));
 
         let (command, args) = match text.split_once(' ') {
             Some((command, args)) => (command, args.trim()),
@@ -284,11 +308,15 @@ impl Shell {
             }
             "desktop" => {
                 if crate::mouse::present() {
-                    let _ = writeln!(console, "Starting the desktop... (Esc returns here)");
+                    let _ = writeln!(console, "Starting the desktop... (F12 returns here)");
                 } else {
                     let _ = writeln!(console, "No mouse found; the desktop works with the keyboard only.");
                 }
                 self.desktop_request = true;
+            }
+            "textmode" => {
+                let _ = writeln!(console, "Leaving the desktop...");
+                self.textmode_request = true;
             }
             // Tasks
             "ps" => cmd_ps(k),
@@ -467,7 +495,7 @@ fn cmd_help(console: &mut Console) {
             ("echo <text>", "Print the text back"),
             ("clear", "Clear the screen"),
             ("ask <question>", "Ask the AI copilot (runs on the host, see tools/)"),
-            ("desktop", "Start the windowed desktop (mouse, Esc to leave)"),
+            ("desktop / textmode", "Switch to the desktop / to full-screen text (F12)"),
             ("history", "Show the last 10 commands (Up/Down recall them)"),
         ]),
         ("System", &[

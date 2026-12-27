@@ -18,6 +18,7 @@ static DY: AtomicI32 = AtomicI32::new(0);
 static BUTTONS: AtomicU8 = AtomicU8::new(0);
 static PRESENT: AtomicBool = AtomicBool::new(false);
 static PACKET: [AtomicU8; 3] = [const { AtomicU8::new(0) }; 3];
+static MOVED: AtomicBool = AtomicBool::new(false);
 static INDEX: AtomicU8 = AtomicU8::new(0);
 
 fn wait_write() {
@@ -100,11 +101,18 @@ pub fn handle_byte(byte: u8) {
     DX.fetch_add(dx, Ordering::Relaxed);
     DY.fetch_add(-dy, Ordering::Relaxed); // screen Y grows downwards
     BUTTONS.store(flags & 0x07, Ordering::Relaxed);
+    MOVED.store(true, Ordering::Release);
 }
 
 /// Movement since the last call, and the buttons held now.
 pub fn take() -> (i32, i32, u8) {
+    MOVED.store(false, Ordering::Release);
     (DX.swap(0, Ordering::Relaxed), DY.swap(0, Ordering::Relaxed), BUTTONS.load(Ordering::Relaxed))
+}
+
+/// Has a packet arrived since the last `take`?
+pub fn pending() -> bool {
+    MOVED.load(Ordering::Acquire)
 }
 
 pub fn present() -> bool {

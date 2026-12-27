@@ -8,6 +8,7 @@
 //!   rows below that              -> scrolling text area
 
 use bootloader_api::info::{FrameBufferInfo, PixelFormat};
+use crate::terminal::Grid;
 use core::fmt;
 use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
 
@@ -20,7 +21,7 @@ pub const STATUS_BAR_HEIGHT: usize = 30;
 const TEXT_TOP: usize = STATUS_BAR_HEIGHT + 10;
 
 /// A simple RGB color.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Color {
     pub r: u8,
     pub g: u8,
@@ -45,11 +46,27 @@ pub struct Console<'a> {
     y: usize,
     fg: Color,
     cursor_visible: bool,
+    /// Boot messages go to the serial port only while the splash screen shows.
+    pub muted: bool,
+    /// Set for the desktop's Terminal: text goes into a grid, not into pixels.
+    pub grid: Option<Grid>,
 }
 
 impl<'a> Console<'a> {
     pub fn new(buffer: &'a mut [u8], info: FrameBufferInfo) -> Self {
-        Console { buffer, info, x: MARGIN, y: TEXT_TOP, fg: Color::TEXT, cursor_visible: false }
+        Console { buffer, info, x: MARGIN, y: TEXT_TOP, fg: Color::TEXT, cursor_visible: false, muted: false, grid: None }
+    }
+
+    /// A console without a screen, for the Terminal window.
+    pub fn window(mut info: FrameBufferInfo) -> Console<'static> {
+        info.byte_len = 0;
+        let mut console = Console::new(&mut [], info);
+        console.grid = Some(Grid::new());
+        console
+    }
+
+    pub fn is_window(&self) -> bool {
+        self.grid.is_some()
     }
 
     /// The raw pixel memory and its layout (used by the desktop to draw frames).
@@ -75,6 +92,9 @@ impl<'a> Console<'a> {
 
     /// Clear only the text area; the status bar stays.
     pub fn clear(&mut self) {
+        if let Some(grid) = &mut self.grid {
+            return grid.clear();
+        }
         let h = self.info.height - STATUS_BAR_HEIGHT;
         self.fill_rect(0, STATUS_BAR_HEIGHT, self.info.width, h, Color::BACKGROUND);
         self.x = MARGIN;
@@ -105,6 +125,10 @@ impl<'a> Console<'a> {
 
     /// A coloured heading strip across the screen, like a panel title.
     pub fn header(&mut self, title: &str) {
+        if let Some(grid) = &mut self.grid {
+            crate::serial::print(format_args!("== {title} ==\n"));
+            return grid.header(title);
+        }
         self.hide_cursor();
         if self.x != MARGIN {
             self.newline();
@@ -122,6 +146,9 @@ impl<'a> Console<'a> {
     pub fn backspace(&mut self) {
         self.hide_cursor();
         crate::serial::print(format_args!("\x08 \x08"));
+        if let Some(grid) = &mut self.grid {
+            return grid.backspace();
+        }
         if self.x >= MARGIN + CHAR_WIDTH {
             self.x -= CHAR_WIDTH;
             self.fill_rect(self.x, self.y, CHAR_WIDTH, LINE_HEIGHT, Color::BACKGROUND);
@@ -130,6 +157,12 @@ impl<'a> Console<'a> {
 
     /// Show or hide the blinking cursor (a small bar under the next character).
     pub fn set_cursor(&mut self, visible: bool) {
+        if self.muted {
+            return;
+        }
+        if let Some(grid) = &mut self.grid {
+            return grid.set_cursor(visible);
+        }
         if visible != self.cursor_visible {
             let color = if visible { Color::ACCENT } else { Color::BACKGROUND };
             self.fill_rect(self.x, self.y + CHAR_HEIGHT - 2, CHAR_WIDTH, 3, color);
@@ -227,6 +260,13 @@ impl fmt::Write for Console<'_> {
         // Mirror all console text to the serial port, so the host (tests, the
         // web dashboard and the AI copilot) sees what is on screen.
         crate::serial::print(format_args!("{s}"));
+        if self.muted {
+            return Ok(());
+        }
+        if let Some(grid) = &mut self.grid {
+            grid.write(s, self.fg);
+            return Ok(());
+        }
         for c in s.chars() {
             self.write_char(c);
         }

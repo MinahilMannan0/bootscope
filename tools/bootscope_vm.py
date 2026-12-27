@@ -56,7 +56,7 @@ def find_image():
 
 
 class BootScopeVM:
-    def __init__(self, image=None, extra_args=(), disk=None, window=False):
+    def __init__(self, image=None, extra_args=(), disk=None, window=False, virtio=True):
         self.image = image or find_image()
         self.dir = tempfile.mkdtemp(prefix="bootscope-")
         self.monitor_path = os.path.join(self.dir, "monitor.sock")
@@ -66,11 +66,14 @@ class BootScopeVM:
             # snapshot=on: the boot image is never written, so several VMs
             # (tests, dashboard, copilot) can share it.
             "-drive", f"format=raw,file={self.image},if=ide,index=0,snapshot=on",
+            "-m", "512M",
             "-rtc", "base=localtime",
             "-monitor", f"unix:{self.monitor_path},server,nowait",
             "-serial", f"unix:{self.serial_path},server,nowait",
             "-no-reboot",
         ]
+        if virtio:
+            args += ["-vga", "none", "-device", "virtio-vga,xres=1280,yres=720", "-device", "virtio-tablet-pci"]
         if not window:
             args += ["-display", "none"]
         if disk:
@@ -129,11 +132,11 @@ class BootScopeVM:
 
     def wait_ready(self, timeout=180, text_mode=True):
         """Wait until BootScope has booted. It starts in the desktop; with
-        text_mode=True we press Esc to get the full-screen shell."""
+        text_mode=True we press F12 to get the full-screen shell."""
         start = self.wait_for(READY, timeout)
         if text_mode and "mouse ready" in self.text():
             self.wait_for("DESKTOP STARTED", 30, start)
-            self.key("esc")
+            self.key("f12")
             self.wait_for("DESKTOP CLOSED", 30, start)
             self.wait_for("BootScope:/> ", 30, self.text().index("DESKTOP CLOSED"))
 
@@ -206,6 +209,15 @@ class BootScopeVM:
             self.qemu.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self.qemu.kill()
+
+
+def open_app(vm, name):
+    """Open an app (or bring it to the front). Returns its window's
+    (x, y, width, height) from when it was first opened."""
+    vm.send_serial(f"@open {name}\n")
+    time.sleep(0.6)
+    places = re.findall(rf"WINDOW {name} (-?\d+) (-?\d+) (\d+) (\d+)", vm.text())
+    return tuple(int(n) for n in places[-1])
 
 
 def click(vm, x, y):

@@ -24,6 +24,7 @@ pub fn register(buffer: &mut [u8], info: FrameBufferInfo) {
 
 pub fn show(panic: &PanicInfo) {
     x86_64::instructions::interrupts::disable(); // nothing may interrupt us now
+    crate::virtio::gpu::reset(); // back to the plain framebuffer we draw on
     let Some(guard) = SCREEN.try_lock() else { return };
     let Some(screen) = guard.as_ref() else { return };
 
