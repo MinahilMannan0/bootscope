@@ -39,6 +39,7 @@ fn style(kind: Kind) -> (&'static str, u32, &'static str) {
         Kind::Disk => ("hard-drive-16", 0x39c5cf, "Disk"),
         Kind::Blocked => ("shield-alert-16", theme::RED, "Blocked"),
         Kind::App => ("mouse-pointer-16", theme::PINK, "You"),
+        Kind::Network => ("globe-16", theme::BLUE, "Internet"),
     }
 }
 

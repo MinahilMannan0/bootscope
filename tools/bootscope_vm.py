@@ -19,6 +19,7 @@ import time
 READY = "BOOTSCOPE READY"
 # BOOTSCOPE_TCP=1 tries the Windows way on other systems.
 USE_SOCKET_FILES = hasattr(socket, "AF_UNIX") and not os.environ.get("BOOTSCOPE_TCP")
+DISK_SIZE = 64 * 1024 * 1024  # as in src/main.rs
 PROMPT_RE = re.compile(r"BootScope:[^\n>]*> ")
 
 # QEMU `sendkey` names for characters that are not plain letters/digits.
@@ -38,9 +39,9 @@ SHIFTED = {
 def default_disk():
     """The data disk `cargo run` uses, so files are shared with it."""
     path = os.path.join(os.path.dirname(__file__), "..", "target", "bootscope-disk.img")
-    if not os.path.exists(path):
-        with open(path, "wb") as f:
-            f.truncate(8 * 1024 * 1024)
+    if not os.path.exists(path) or os.path.getsize(path) < DISK_SIZE:
+        with open(path, "ab") as f:  # "ab" keeps what is there
+            f.truncate(DISK_SIZE)
     return os.path.abspath(path)
 
 
@@ -58,7 +59,7 @@ def find_image():
 
 
 class BootScopeVM:
-    def __init__(self, image=None, extra_args=(), disk=None, window=False, virtio=True):
+    def __init__(self, image=None, extra_args=(), disk=None, window=False, virtio=True, network=True):
         self.image = image or find_image()
         self.dir = tempfile.mkdtemp(prefix="bootscope-")
         self.monitor_address = self._new_address("monitor")
@@ -76,6 +77,13 @@ class BootScopeVM:
         ]
         if virtio:
             args += ["-vga", "none", "-device", "virtio-vga,xres=1280,yres=720", "-device", "virtio-tablet-pci"]
+        if network:
+            # The same devices as src/main.rs: a network card behind QEMU's own
+            # little router, and random numbers from the host.
+            args += ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0,disable-legacy=on,romfile=",
+                     "-device", "virtio-rng-pci,disable-legacy=on"]
+        else:
+            args += ["-nic", "none"]
         if not window:
             args += ["-display", "none"]
         if disk:

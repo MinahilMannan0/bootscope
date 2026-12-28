@@ -1472,6 +1472,20 @@ pub fn run(console: &mut Console, shell: &mut Shell, scheduler: &mut Scheduler, 
                 w.dirty |= w.app.tick(now, &mut sys);
             }
         }
+        if let Some(what) = sys.shell.open_request.take() {
+            // The shell command `open`: a file, a web address or an app.
+            sys.ask(if what == "*screenshot" {
+                Request::Screenshot
+            } else if let Some(a) = APPS.iter().find(|a| a.name.eq_ignore_ascii_case(&what)) {
+                Request::Open(a.id)
+            } else if what.starts_with('/') {
+                Request::OpenFile(what)
+            } else if what.contains('.') {
+                Request::Browse(what)
+            } else {
+                Request::Toast("info-20", theme::ORANGE, String::from("Cannot open it"), format!("There is no file or app called {what}."))
+            });
+        }
         if core::mem::take(&mut sys.shell.textmode_request) {
             sys.ask(Request::TextMode);
         }

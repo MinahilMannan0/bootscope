@@ -8,7 +8,7 @@ if you want to change a font or an icon:
     python3 tools/assets/build_assets.py <folder>
 
 <folder> must contain Inter.ttf, JBM.ttf (JetBrains Mono) and package/icons/
-(the unpacked `lucide-static` npm package). Needs Pillow, Node and Playwright.
+(the unpacked `lucide-static` npm package). Needs Pillow, fonttools, Node and Playwright.
 With --icons after the folder, only the icons are rebuilt.
 
 fonts.bin   for each font: 16-byte header, glyph table, 8-bit coverage pixels.
@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 
+from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
 SRC = os.path.abspath(sys.argv[1])
@@ -30,17 +31,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "kernel", "assets")
 
 ASCII = [chr(c) for c in range(32, 127)]
-EXTRA = list("°±·×÷−–—…•→←↑↓✓‘’“”é")
+EXTRA = list("°±·×÷−–—…•→←↑↓✓‘’“”é√πθ²³¹⁻ⁿ∞")
+# For web pages: western and central European letters, Greek, common signs.
+LATIN = [chr(c) for c in range(0xA1, 0x180) if c != 0xAD]
+WEB = LATIN + [chr(c) for c in range(0x391, 0x3CA) if c != 0x3A2] + list(
+    "‚„†‡‰′″‹›⁄€№™⁰⁴⁵⁶⁷⁸⁹₀₁₂₃₄∂∆∏∑∫≈≠≤≥■□▪▲△▶▷▼▽◀◁◆◇○●★☆✗↔↗↩⌘─│├└┌┐┘┤┬┴┼")
 DIGITS = list("0123456789:. %-")
 # (file, size in pixels, weight, characters). The order is the FontId order in gfx.rs.
 FONTS = [
-    ("Inter.ttf", 12, 450, ASCII + EXTRA),
-    ("Inter.ttf", 14, 440, ASCII + EXTRA),
-    ("Inter.ttf", 14, 620, ASCII + EXTRA),
-    ("Inter.ttf", 20, 640, ASCII + EXTRA),
-    ("Inter.ttf", 32, 660, ASCII + EXTRA),
+    ("Inter.ttf", 12, 450, ASCII + EXTRA + WEB),
+    ("Inter.ttf", 14, 440, ASCII + EXTRA + WEB),
+    ("Inter.ttf", 14, 620, ASCII + EXTRA + WEB),
+    ("Inter.ttf", 20, 640, ASCII + EXTRA + WEB),
+    ("Inter.ttf", 32, 660, ASCII + EXTRA + LATIN),
     ("Inter.ttf", 56, 300, DIGITS),
-    ("JBM.ttf", 14, 430, ASCII + EXTRA),
+    ("JBM.ttf", 14, 430, ASCII + EXTRA + WEB),
     ("JBM.ttf", 14, 700, ASCII + EXTRA),
 ]
 
@@ -111,7 +116,8 @@ def build_fonts():
             font.set_variation_by_axes([weight])
         ascent, descent = font.getmetrics()
         table, pixels = bytearray(), bytearray()
-        chars = sorted(set(chars), key=ord)
+        known = TTFont(os.path.join(SRC, file)).getBestCmap()
+        chars = sorted((c for c in set(chars) if ord(c) in known), key=ord)
         for ch in chars:
             table += struct.pack("<IHH", ord(ch), round(font.getlength(ch) * 64), 0)
             for phase in range(4):

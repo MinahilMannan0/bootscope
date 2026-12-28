@@ -26,7 +26,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 use x86_64::instructions::interrupts::without_interrupts;
 
-pub const MAX_THREADS: usize = 16;
+pub const MAX_THREADS: usize = 24;
 const STACK_SIZE: usize = 64 * 1024;
 /// `int 0x81` = "I have nothing to do, switch now" (used by sleep/exit/yield).
 pub const YIELD_VECTOR: u8 = 0x81;
@@ -55,6 +55,7 @@ pub struct Thread {
     pub name: &'static str,
     pub state: State,
     pub user: bool,
+    pub system: bool, // part of the kernel, cannot be stopped
     rsp: u64,             // saved stack pointer (points at a Context)
     pub cr3: Option<u64>, // own page table (user processes)
     stack: Option<Box<[u8]>>,
@@ -88,7 +89,7 @@ pub static CONTEXT_SWITCHES: AtomicU64 = AtomicU64::new(0);
 pub fn init() {
     without_interrupts(|| {
         SCHED.lock().threads[0] = Some(Thread {
-            id: 0, name: "shell", state: State::Ready, user: false, rsp: 0, cr3: None,
+            id: 0, name: "shell", state: State::Ready, user: false, system: true, rsp: 0, cr3: None,
             stack: None, cpu_ticks: 0, switches: 1, exit_code: None,
         });
     });
@@ -102,12 +103,25 @@ pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
     spawn_with(name, ctx, None, false)
 }
 
+/// Start a thread that belongs to the kernel itself, like the network. Unlike
+/// the demo threads it cannot be stopped, and it says how much stack it needs.
+pub fn spawn_system(name: &'static str, entry: fn(), stack: usize) -> Option<u32> {
+    let mut ctx = Context::default();
+    ctx.rip = thread_trampoline as *const () as u64;
+    ctx.rdi = entry as *const () as u64;
+    spawn_sized(name, ctx, None, false, stack, true)
+}
+
 /// Create a thread from a prepared context. For kernel threads `ctx.rsp` and
 /// the segment selectors are filled in here.
-pub fn spawn_with(name: &'static str, mut ctx: Context, cr3: Option<u64>, user: bool) -> Option<u32> {
+pub fn spawn_with(name: &'static str, ctx: Context, cr3: Option<u64>, user: bool) -> Option<u32> {
+    spawn_sized(name, ctx, cr3, user, STACK_SIZE, false)
+}
+
+fn spawn_sized(name: &'static str, mut ctx: Context, cr3: Option<u64>, user: bool, stack_size: usize, system: bool) -> Option<u32> {
     // Allocate before touching the table (see the rules at the top).
-    let mut stack = vec![0u8; STACK_SIZE].into_boxed_slice();
-    let top = (stack.as_mut_ptr() as u64 + STACK_SIZE as u64) & !0xF;
+    let mut stack = vec![0u8; stack_size].into_boxed_slice();
+    let top = (stack.as_mut_ptr() as u64 + stack_size as u64) & !0xF;
     if !user {
         let (cs, ss) = gdt::kernel_selectors();
         ctx.cs = cs;
@@ -126,13 +140,13 @@ pub fn spawn_with(name: &'static str, mut ctx: Context, cr3: Option<u64>, user: 
         let id = sched.next_id;
         sched.next_id += 1;
         sched.threads[slot] = Some(Thread {
-            id, name, state: State::Ready, user, rsp: frame, cr3, stack: stack.take(),
+            id, name, state: State::Ready, user, system, rsp: frame, cr3, stack: stack.take(),
             cpu_ticks: 0, switches: 0, exit_code: None,
         });
         Some(id)
     });
     drop(stack); // only non-empty if the table was full
-    if let Some(id) = id {
+    if let Some(id) = id.filter(|_| !system) {
         if user {
             log(Kind::Program, format_args!("Program '{name}' started as process {id}, in its own protected memory"));
         } else {
@@ -193,6 +207,9 @@ pub fn kill(id: u32) -> Result<&'static str, &'static str> {
         let mut sched = SCHED.lock();
         let thread = sched.threads.iter_mut().flatten().find(|t| t.id == id && t.state != State::Dead)
             .ok_or("no such thread")?;
+        if thread.system {
+            return Err("it belongs to the kernel");
+        }
         thread.state = State::Dead;
         thread.exit_code = Some(-1);
         log(Kind::Thread, format_args!("Thread {id} '{}' was stopped by you", thread.name));
@@ -220,6 +237,7 @@ pub struct Summary {
     pub name: &'static str,
     pub state: State,
     pub user: bool,
+    pub system: bool,
     pub cpu_ticks: u64,
     pub switches: u64,
 }
@@ -231,7 +249,7 @@ pub fn list() -> alloc::vec::Vec<Summary> {
         let sched = SCHED.lock();
         for (slot, t) in out.iter_mut().zip(sched.threads.iter()) {
             *slot = t.as_ref().map(|t| Summary {
-                id: t.id, name: t.name, state: t.state, user: t.user,
+                id: t.id, name: t.name, state: t.state, user: t.user, system: t.system,
                 cpu_ticks: t.cpu_ticks, switches: t.switches,
             });
         }

@@ -58,12 +58,13 @@ impl Time {
 }
 
 fn read_register(register: u8) -> u8 {
+    // Two steps that belong together: no other thread may come between them.
     // SAFETY: 0x70/0x71 are the standard CMOS clock ports. Selecting a register
     // below 0x80 and reading it does not change any memory.
-    unsafe {
+    x86_64::instructions::interrupts::without_interrupts(|| unsafe {
         write_port(SELECT_PORT, register);
         read_port(DATA_PORT)
-    }
+    })
 }
 
 /// Register 0x0A, bit 7: the chip is in the middle of updating its time.

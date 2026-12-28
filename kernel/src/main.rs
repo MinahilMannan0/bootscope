@@ -9,6 +9,7 @@ extern crate alloc;
 mod activity;
 mod allocator;
 mod ata;
+mod calc;
 mod clipboard;
 mod console;
 mod desktop;
@@ -16,6 +17,7 @@ mod display;
 mod elf;
 mod fs;
 mod gfx;
+mod html;
 mod hostlink;
 mod gdt;
 mod integrity;
@@ -35,6 +37,7 @@ mod rtc;
 mod serial;
 mod shell;
 mod shell_ext;
+mod shell_tools;
 mod splash;
 mod statusbar;
 mod storage;
@@ -61,7 +64,7 @@ const OS_NAME: &str = "BootScope";
 const OS_VERSION: &str = env!("CARGO_PKG_VERSION"); // taken from kernel/Cargo.toml
 
 /// Number of boot steps, for the progress bar.
-const BOOT_STEPS: usize = 16;
+const BOOT_STEPS: usize = 17;
 /// Pause after each boot step, in timer ticks (1 tick = 10 ms), so people can
 /// follow the splash screen. Increase for a slower boot animation.
 const BOOT_PAUSE_TICKS: u64 = 5;
@@ -268,6 +271,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         log.ok(&mut console, format_args!("Pointer ready (virtio-tablet: exact positions, interrupt-driven)"));
     } else {
         log.ok(&mut console, format_args!("No virtio pointer: using the PS/2 mouse"));
+    }
+    match net::init() {
+        Some(mac) => {
+            net::read_settings(shell.fs());
+            log.ok(&mut console, format_args!("Network card ready ({mac}); asking the network for an address"));
+        }
+        None => log.ok(&mut console, format_args!("No network card: BootScope is offline")),
     }
     log.ok(&mut console, format_args!("Command shell ready"));
 

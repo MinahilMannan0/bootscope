@@ -23,6 +23,7 @@ pub enum Kind {
     Disk,
     Blocked,
     App,
+    Network,
 }
 
 const TEXT: usize = 110;
