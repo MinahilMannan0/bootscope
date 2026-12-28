@@ -157,6 +157,7 @@ fn cmd_threads(console: &mut Console) {
         let state = match t.state {
             State::Ready => "ready",
             State::Sleeping(_) => "sleeping",
+            State::Paused => "paused",
             State::Dead => "exiting",
         };
         let mode = if t.user { "ring 3" } else { "kernel" };

@@ -13,7 +13,6 @@ use super::ui::{Field, Ui};
 use crate::gfx::{Font, Rect};
 use crate::html::{self, Document};
 use crate::picture::Picture;
-use crate::virtio::gpu::Pointer;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;

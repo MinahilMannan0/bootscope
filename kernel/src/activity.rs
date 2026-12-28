@@ -27,7 +27,7 @@ pub enum Kind {
 }
 
 const TEXT: usize = 110;
-const CAPACITY: usize = 160;
+const CAPACITY: usize = 400;
 
 #[derive(Clone, Copy)]
 pub struct Entry {

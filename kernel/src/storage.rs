@@ -19,6 +19,7 @@
 use crate::ata::{self, Disk, SECTOR_SIZE};
 use crate::fs::{File, RamFs, MAX_ENTRIES};
 use crate::integrity::fnv1a;
+use crate::pager::SWAP_SECTORS;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -43,6 +44,19 @@ struct Volume {
 }
 
 static VOLUME: Mutex<Option<Volume>> = Mutex::new(None);
+
+/// The end of a big enough disk is kept free for swap (see pager.rs).
+fn file_sectors(disk: &Disk) -> u64 {
+    if disk.sectors >= 4 * SWAP_SECTORS { disk.sectors - SWAP_SECTORS } else { disk.sectors }
+}
+
+/// First sector of the swap area, unless files are stored there.
+pub fn swap_area() -> Option<u64> {
+    let volume = VOLUME.lock();
+    let v = volume.as_ref()?;
+    let first = file_sectors(&v.disk);
+    (first < v.disk.sectors && v.used.iter().all(|e| (e.0 + e.1) as u64 <= first)).then_some(first)
+}
 
 fn sectors(bytes: usize) -> u32 {
     bytes.div_ceil(SECTOR_SIZE) as u32
@@ -76,7 +90,7 @@ pub struct Usage {
 
 pub fn usage() -> Option<Usage> {
     VOLUME.lock().as_ref().map(|v| Usage {
-        total: v.disk.sectors * SECTOR_SIZE as u64,
+        total: file_sectors(&v.disk) * SECTOR_SIZE as u64,
         used: (v.used.iter().map(|e| e.1 as u64).sum::<u64>() + 2) * SECTOR_SIZE as u64,
         saves: v.saves,
         written: v.written * SECTOR_SIZE as u64,
@@ -265,7 +279,7 @@ fn claim(used: &mut Vec<Extent>, need: u32, total: u64) -> Result<u32, &'static 
 pub fn save(fs: &mut RamFs) -> Result<usize, &'static str> {
     let mut volume = VOLUME.lock();
     let v = volume.as_mut().ok_or("no data disk attached")?;
-    let total = v.disk.sectors;
+    let total = file_sectors(&v.disk);
     // Areas we must not touch: the valid state, and what an interrupted
     // earlier save already wrote.
     let mut busy = v.used.clone();

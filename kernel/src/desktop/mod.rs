@@ -91,7 +91,7 @@ const fn app(id: AppId, name: &'static str, icon: &'static str, size: (i32, i32)
 }
 
 pub const APPS: [AppInfo; 12] = [
-    app(AppId::Learn, "Learn", "learn", (720, 520), (640, 420)),
+    app(AppId::Learn, "Learn", "learn", (760, 560), (680, 540)),
     app(AppId::Activity, "Activity", "activity", (700, 520), (560, 420)),
     app(AppId::Terminal, "Terminal", "terminal", (760, 480), (420, 240)),
     app(AppId::Files, "Files", "files", (860, 500), (700, 360)),
@@ -99,10 +99,10 @@ pub const APPS: [AppInfo; 12] = [
     app(AppId::Paint, "Paint", "paint", (900, 580), (640, 480)),
     app(AppId::Internet, "Internet", "internet", (900, 580), (520, 320)),
     app(AppId::Monitor, "Monitor", "monitor", (720, 560), (640, 500)),
-    app(AppId::Memory, "Memory", "memory", (780, 570), (720, 540)),
-    app(AppId::Calculator, "Calculator", "calc", (380, 520), (340, 460)),
-    app(AppId::Snake, "Snake", "snake", (560, 540), (560, 540)),
-    app(AppId::Settings, "Settings", "settings", (700, 560), (680, 520)),
+    app(AppId::Memory, "Memory", "memory", (780, 580), (720, 550)),
+    app(AppId::Calculator, "Calculator", "calc", (390, 590), (360, 540)),
+    app(AppId::Snake, "Snake", "snake", (600, 560), (560, 540)),
+    app(AppId::Settings, "Settings", "settings", (720, 560), (700, 540)),
 ];
 
 pub fn app_info(id: AppId) -> &'static AppInfo {
@@ -138,6 +138,8 @@ pub enum Request {
 pub struct Stats {
     pub cpu: Vec<u16>, // last 60 seconds, 0-1000
     pub heap: Vec<u16>,
+    pub net: Vec<u64>, // bytes per second, both directions
+    pub disk: Vec<u64>,
     pub switches_per_s: u64,
     pub syscalls_per_s: u64,
     pub interrupts_per_s: u64,
@@ -146,7 +148,7 @@ pub struct Stats {
     pub screen: (usize, usize),
     pub driver: &'static str,
     pub wallpaper: usize,
-    last: [u64; 5],
+    last: [u64; 7],
 }
 
 impl Stats {
@@ -160,14 +162,22 @@ impl Stats {
         let now = [
             ticks, activity::idle_ticks(), thread::CONTEXT_SWITCHES.load(Relaxed), crate::process::SYSCALLS.load(Relaxed),
             ticks + interrupts::keyboard_irqs() + input::IRQS.load(Relaxed),
+            crate::virtio::net::BYTES_IN.load(Relaxed) + crate::virtio::net::BYTES_OUT.load(Relaxed),
+            crate::ata::MOVED.load(Relaxed) * crate::ata::SECTOR_SIZE as u64,
         ];
-        let d: [u64; 5] = core::array::from_fn(|i| now[i] - self.last[i]);
+        let d: [u64; 7] = core::array::from_fn(|i| now[i] - self.last[i]);
         self.last = now;
         let elapsed = d[0].max(1);
         let per_second = |n: u64| n * interrupts::TIMER_HZ / elapsed;
         self.switches_per_s = per_second(d[2]);
         self.syscalls_per_s = per_second(d[3]);
         self.interrupts_per_s = per_second(d[4]);
+        for (list, v) in [(&mut self.net, per_second(d[5])), (&mut self.disk, per_second(d[6]))] {
+            if list.len() >= 60 {
+                list.remove(0);
+            }
+            list.push(v);
+        }
         let (used, _, total) = crate::allocator::stats();
         for (list, v) in [
             (&mut self.cpu, 1000 - (d[1] * 1000 / elapsed).min(1000)),
@@ -619,6 +629,9 @@ impl Desktop {
     }
 
     fn toast(&mut self, icon: &'static str, color: u32, title: String, body: String) {
+        if !prefs::on("toasts", true) {
+            return;
+        }
         if self.toasts.len() >= 3 {
             self.toasts.remove(0);
         }
@@ -998,7 +1011,7 @@ impl Desktop {
                 }
                 1 => self.open(AppId::Files, None),
                 2 => self.open(AppId::Terminal, None),
-                3 => sys.ask(Request::Wallpaper((self.stats.wallpaper + 1) % wallpaper::PALETTES.len())),
+                3 => sys.ask(Request::Wallpaper((self.stats.wallpaper + 1) % wallpaper::count())),
                 4 => sys.ask(Request::Screenshot),
                 5 => (0..self.windows.len()).for_each(|i| self.start_motion(i, Motion::Closing)),
                 _ => self.open(AppId::Settings, None),
@@ -1344,7 +1357,11 @@ fn load_settings(shell: &Shell) -> usize {
     prefs::load(shell.fs().read(prefs::FILE).unwrap_or(""));
     theme::set_dark(prefs::on("dark", true));
     theme::set_accent(prefs::get("accent", 0));
-    prefs::get("wallpaper", 0) % wallpaper::PALETTES.len()
+    crate::net::enable(prefs::on("internet", true));
+    crate::pager::set_budget(prefs::get("program-pages", 512) as u64);
+    let own = shell.fs().get(wallpaper::FILE).and_then(|f| crate::picture::decode(&f.data).ok());
+    wallpaper::set_own(own);
+    prefs::get("wallpaper", 0) % wallpaper::count()
 }
 
 /// Remember the look; `prefs` writes it to disk within a second.

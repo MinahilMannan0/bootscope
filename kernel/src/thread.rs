@@ -47,6 +47,7 @@ pub struct Context {
 pub enum State {
     Ready,
     Sleeping(u64), // until this tick
+    Paused,        // by the user, until they press "go on"
     Dead,
 }
 
@@ -214,6 +215,21 @@ pub fn kill(id: u32) -> Result<&'static str, &'static str> {
         thread.exit_code = Some(-1);
         log(Kind::Thread, format_args!("Thread {id} '{}' was stopped by you", thread.name));
         Ok(thread.name)
+    })
+}
+
+/// Pause a thread, or let a paused one go on.
+pub fn pause(id: u32) -> Result<(), &'static str> {
+    without_interrupts(|| {
+        let mut sched = SCHED.lock();
+        let thread = sched.threads.iter_mut().flatten().find(|t| t.id == id && t.state != State::Dead).ok_or("no such thread")?;
+        if thread.system {
+            return Err("it belongs to the kernel");
+        }
+        let go_on = thread.state == State::Paused;
+        thread.state = if go_on { State::Ready } else { State::Paused };
+        log(Kind::Thread, format_args!("Thread {id} '{}' was {} by you", thread.name, if go_on { "continued" } else { "paused" }));
+        Ok(())
     })
 }
 

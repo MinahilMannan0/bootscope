@@ -24,8 +24,8 @@ pub const BLUE: u32 = 0x4c9aff;
 pub const PURPLE: u32 = 0x9b7bff;
 pub const PINK: u32 = 0xec5fa8;
 
-pub const ACCENTS: [(&str, u32); 6] =
-    [("Blue", 0x3b82f6), ("Violet", 0x7c5cfa), ("Pink", 0xe0559b), ("Orange", 0xe8702a), ("Green", 0x1f9d68), ("Slate", 0x64748b)];
+pub const ACCENTS: [(&str, u32); 9] =
+    [("Blue", 0x3b82f6), ("Violet", 0x7c5cfa), ("Pink", 0xe0559b), ("Orange", 0xe8702a), ("Green", 0x1f9d68), ("Teal", 0x0f8f9c), ("Red", 0xd8404f), ("Gold", 0xa87a10), ("Slate", 0x64748b)];
 
 static DARK: AtomicBool = AtomicBool::new(true);
 static ACCENT: AtomicUsize = AtomicUsize::new(0);

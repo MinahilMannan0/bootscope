@@ -43,6 +43,7 @@ const M_FILE: u32 = 12;
 const M_FOLDER: u32 = 13;
 const M_INFO: u32 = 14;
 const M_PATH: u32 = 15;
+const M_WALLPAPER: u32 = 90;
 const M_ALL: u32 = 16;
 const M_PREVIEW: u32 = 17;
 const M_HIDDEN: u32 = 18;
@@ -304,6 +305,7 @@ impl Files {
             item("scissors-16", "Cut", "Ctrl+X", M_CUT, true), item("clipboard-paste-16", "Paste", "Ctrl+V", M_PASTE, !matches!(clipboard::get(), Clip::Empty)),
             item("layers-16", "Duplicate", "Ctrl+D", M_DUPLICATE, true), line(),
             item("trash-2-16", "Move to trash", "Del", M_TRASH, true), line(),
+            item("monitor-16", "Use as wallpaper", "", M_WALLPAPER, one && fs::is_picture(&self.selected[0])),
             item("file-text-16", "Copy the path", "", M_PATH, true), item("info-16", "Properties", "", M_INFO, one),
         ]
     }
@@ -663,6 +665,11 @@ impl App for Files {
                 sys.ask(Request::Dialog(Dialog::ask(id, title, "Which name should it have?", &name, "Create")));
             }
             M_INFO => self.properties(sys),
+            M_WALLPAPER => {
+                if let Some(picture) = first.and_then(|p| sys.shell.fs().get(&p).and_then(|f| crate::picture::decode(&f.data).ok())) {
+                    super::use_as_wallpaper(picture, sys);
+                }
+            }
             M_PATH => clipboard::set_text(&paths.join("\n")),
             M_ALL => self.selected = self.rows.iter().map(|r| r.0.clone()).collect(),
             M_PREVIEW => self.preview = !self.preview,

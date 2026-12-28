@@ -237,3 +237,90 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Whole numbers for programmers: & | ^ ~ << >> and other bases
+// ---------------------------------------------------------------------------
+
+struct Whole<'a> {
+    rest: &'a str,
+    base: u32,
+    last: i64,
+    depth: u32,
+}
+
+/// Operators from weak to strong, like in the C language.
+const LEVELS: [&[&str]; 6] = [&["|"], &["^"], &["&"], &["<<", ">>"], &["+", "-"], &["*", "/", "%"]];
+
+/// Work out a formula of 64-bit whole numbers written in `base`.
+pub fn whole(formula: &str, base: u32, last: i64) -> core::result::Result<i64, &'static str> {
+    let mut p = Whole { rest: formula, base, last, depth: 0 };
+    let value = p.level(0)?;
+    if p.rest.trim().is_empty() { Ok(value) } else { Err("Unfinished formula") }
+}
+
+impl Whole<'_> {
+    fn level(&mut self, n: usize) -> core::result::Result<i64, &'static str> {
+        let Some(signs) = LEVELS.get(n) else { return self.part() };
+        let mut a = self.level(n + 1)?;
+        loop {
+            self.rest = self.rest.trim_start();
+            let Some(sign) = signs.iter().find(|s| self.rest.starts_with(**s)) else { return Ok(a) };
+            self.rest = &self.rest[sign.len()..];
+            let b = self.level(n + 1)?;
+            a = match *sign {
+                "|" => a | b,
+                "^" => a ^ b,
+                "&" => a & b,
+                "<<" => if (0..64).contains(&b) { a << b } else { 0 },
+                ">>" => if (0..64).contains(&b) { ((a as u64) >> b) as i64 } else { 0 },
+                "+" => a.wrapping_add(b),
+                "-" => a.wrapping_sub(b),
+                "*" => a.wrapping_mul(b),
+                _ if b == 0 => return Err("Cannot divide by 0"),
+                "/" => a.wrapping_div(b),
+                _ => a.wrapping_rem(b),
+            };
+        }
+    }
+
+    fn part(&mut self) -> core::result::Result<i64, &'static str> {
+        self.depth += 1;
+        if self.depth > 60 {
+            return Err("Too complicated");
+        }
+        self.rest = self.rest.trim_start();
+        let first = self.rest.chars().next().ok_or("Unfinished formula")?;
+        let value = match first {
+            '~' | '-' => {
+                self.rest = &self.rest[1..];
+                let v = self.part()?;
+                if first == '~' { !v } else { v.wrapping_neg() }
+            }
+            '(' => {
+                self.rest = &self.rest[1..];
+                let v = self.level(0)?;
+                self.rest = self.rest.trim_start();
+                self.rest = self.rest.strip_prefix(')').ok_or("A ) is missing")?;
+                v
+            }
+            _ => {
+                let end = self.rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(self.rest.len());
+                let (word, rest) = self.rest.split_at(end);
+                self.rest = rest;
+                if word.eq_ignore_ascii_case("ans") {
+                    self.last
+                } else {
+                    let (digits, base) = match word.get(..2) {
+                        Some("0x") => (&word[2..], 16),
+                        Some("0b") if self.base != 16 => (&word[2..], 2),
+                        _ => (word, self.base),
+                    };
+                    u64::from_str_radix(digits, base).map_err(|_| "Not a number in this base")? as i64
+                }
+            }
+        };
+        self.depth -= 1;
+        Ok(value)
+    }
+}

@@ -28,6 +28,7 @@ mod mouse;
 mod net;
 mod panic_screen;
 mod pci;
+mod pager;
 mod picture;
 mod port;
 mod power;
@@ -64,7 +65,7 @@ const OS_NAME: &str = "BootScope";
 const OS_VERSION: &str = env!("CARGO_PKG_VERSION"); // taken from kernel/Cargo.toml
 
 /// Number of boot steps, for the progress bar.
-const BOOT_STEPS: usize = 17;
+const BOOT_STEPS: usize = 18;
 /// Pause after each boot step, in timer ticks (1 tick = 10 ms), so people can
 /// follow the splash screen. Increase for a slower boot animation.
 const BOOT_PAUSE_TICKS: u64 = 5;
@@ -251,6 +252,12 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             fs::RamFs::new()
         }
     };
+    if let Some(first) = storage::swap_area() {
+        pager::use_swap(first);
+        log.ok(&mut console, format_args!("Memory on demand ready; {} MiB of the disk is swap space", pager::SLOTS * 4 / 1024));
+    } else {
+        log.ok(&mut console, format_args!("Memory on demand ready (no disk space for swap)"));
+    }
     fs.ensure_home();
     let mut shell = Shell::new(fs);
 

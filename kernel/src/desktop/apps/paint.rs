@@ -65,6 +65,7 @@ const M_FLIP_V: u32 = 17;
 const M_INVERT: u32 = 18;
 const M_GREY: u32 = 19;
 const M_CLEAR: u32 = 20;
+const M_WALLPAPER: u32 = 21;
 
 const TOP: i32 = 40;
 const LEFT: i32 = 88;
@@ -640,6 +641,7 @@ impl App for Paint {
                 item("rotate-cw-16", "Turn right", "Ctrl+R", M_ROTATE, true), item("flip-horizontal-16", "Mirror left and right", "", M_FLIP_H, true),
                 item("arrow-up-16", "Mirror up and down", "", M_FLIP_V, true), line(),
                 item("sun-16", "Invert the colours", "", M_INVERT, true), item("moon-16", "Black and white", "", M_GREY, true), line(),
+                item("monitor-16", "Use as wallpaper", "", M_WALLPAPER, true),
                 item("trash-2-16", "Clear everything", "", M_CLEAR, true),
             ], Some((100, TOP - 4)))),
             UNDO => self.menu(M_UNDO, sys),
@@ -711,6 +713,10 @@ impl App for Paint {
 
     fn menu(&mut self, id: u32, sys: &mut Sys) {
         match id {
+            M_WALLPAPER => {
+                self.settle();
+                super::use_as_wallpaper(self.pic.clone(), sys);
+            }
             M_NEW if self.changed => sys.ask(Request::Dialog(Dialog::confirm(M_NEW, "Start a new picture?", "The current picture is not saved.", "Throw away"))),
             M_NEW => *self = Paint { tool: self.tool, color: self.color, size: self.size, ..Paint::new() },
             M_OPEN => {

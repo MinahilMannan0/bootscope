@@ -6,26 +6,45 @@
 use super::start_demo;
 use crate::activity::{self, Kind, IDLE, TIMELINE};
 use crate::desktop::ui::Ui;
-use crate::desktop::{series_color, App, Sys};
+use crate::desktop::{series_color, App, Request, Sys};
 use crate::gfx::{Font, Rect};
 use crate::{interrupts, theme, thread};
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 const PAUSE: u32 = 1;
-const DEMOS: [(&str, &str, u32); 4] = [
-    ("counter", "Start a busy thread", 10), ("hello", "Run a program", 11), ("evil", "Run a rule breaker", 12), ("", "Stop all", 13),
+const SAVE: u32 = 2;
+const CLEAR: u32 = 3;
+const FILTER: u32 = 20;
+
+/// Buttons that choose which events are listed.
+const FILTERS: [(&str, &[Kind]); 7] = [
+    ("All", &[]), ("Threads", &[Kind::Thread, Kind::Program]), ("System calls", &[Kind::Syscall]), ("Memory", &[Kind::Memory]), ("Disk", &[Kind::Disk]),
+    ("Internet", &[Kind::Network]), ("Blocked", &[Kind::Blocked]),
+];
+const DEMOS: [(&str, &str, u32); 5] = [
+    ("counter", "Busy thread", 10), ("hello", "Program", 11), ("evil", "Rule breaker", 12), ("hungry", "Much memory", 14), ("", "Stop all", 13),
 ];
 
 pub struct Activity {
     paused: bool,
     snapshot: [u8; TIMELINE],
     scroll: i32,
+    filter: usize,
+    since: u64, // events before this moment were cleared
 }
 
 impl Activity {
     pub fn new() -> Self {
-        Activity { paused: false, snapshot: [IDLE; TIMELINE], scroll: 0 }
+        Activity { paused: false, snapshot: [IDLE; TIMELINE], scroll: 0, filter: 0, since: 0 }
+    }
+
+    fn events(&self) -> Vec<activity::Entry> {
+        let mut list = activity::recent(1000);
+        let kinds = FILTERS[self.filter].1;
+        list.retain(|e| e.tick >= self.since && (kinds.is_empty() || kinds.contains(&e.kind)));
+        list
     }
 }
 
@@ -72,14 +91,16 @@ impl App for Activity {
         ui.c.text(Font::Bold, pad, y, "Who has the CPU", t.text);
         ui.label(pad + 128, y + 2, "last 2.5 seconds, newest on the right");
         y += 24;
-        let threads = thread::list();
-        let rows = threads.len().min(5);
+        // The threads that had the CPU most often in this picture come first.
+        let mut threads = thread::list();
+        threads.sort_by_key(|t| (t.id != 0, core::cmp::Reverse(self.snapshot.iter().filter(|s| **s == t.id as u8).count())));
+        let rows = threads.len().min(6);
         let area = Rect::new(pad, y, ui.w - 2 * pad, rows as i32 * 20 + 12);
         ui.card(area);
         let (gx, gw) = (area.x + 110, area.w - 120);
         for (row, th) in threads.iter().take(rows).enumerate() {
             let ry = area.y + 6 + row as i32 * 20;
-            let color = series_color(row);
+            let color = series_color(th.id as usize);
             let name = if th.id == 0 { "desktop" } else { th.name };
             ui.c.circle(area.x + 16, ry + 10, 4, color);
             ui.c.text_fit(Font::Small, area.x + 28, ry + 3, &format!("{name} #{}", th.id), t.text, 78);
@@ -109,12 +130,22 @@ impl App for Activity {
 
         // Events
         ui.c.text(Font::Bold, pad, y, "Events", t.text);
-        ui.small_button(ui.w - pad - if self.paused { 100 } else { 84 }, y - 8, if self.paused { "play-16" } else { "circle-stop-16" },
-            if self.paused { "Resume" } else { "Pause" }, PAUSE);
+        ui.tool(Rect::new(ui.w - pad - 100, y - 7, 30, 30), if self.paused { "play-16" } else { "pause-16" }, self.paused, true, PAUSE);
+        ui.tool(Rect::new(ui.w - pad - 66, y - 7, 30, 30), "save-16", false, true, SAVE);
+        ui.tool(Rect::new(ui.w - pad - 32, y - 7, 30, 30), "trash-2-16", false, true, CLEAR);
+        let mut x = pad + 62;
+        for (i, (name, _)) in FILTERS.iter().enumerate() {
+            let r = Rect::new(x, y - 4, Font::Small.width(name) + 18, 24);
+            let on = i == self.filter;
+            ui.c.round(r, 12, if on { t.accent } else if ui.hovered(r) { t.hover } else { t.card }, 255);
+            ui.c.text_center(Font::Small, r, name, if on { t.on_accent } else { t.text });
+            ui.hit(r, FILTER + i as u32);
+            x = r.right() + 5;
+        }
         y += 28;
         let list = Rect::new(pad, y, ui.w - 2 * pad, ui.h - y - 12);
         ui.begin_view(list);
-        let events = activity::recent(80);
+        let events = self.events();
         let content = events.len() as i32 * 26;
         self.scroll = self.scroll.clamp(0, (content - list.h).max(0));
         let mut ey = list.y - self.scroll;
@@ -138,10 +169,25 @@ impl App for Activity {
         match id {
             PAUSE => self.paused = !self.paused,
             13 => {
-                for t in thread::list().iter().filter(|t| t.id != 0) {
+                for t in thread::list().iter().filter(|t| !t.system) {
                     let _ = thread::kill(t.id);
                 }
             }
+            SAVE => {
+                // Oldest first, like every log file.
+                let text: String = self.events().iter().rev()
+                    .map(|e| format!("{:>6}.{:02}  {:<12} {}\n", e.tick / interrupts::TIMER_HZ, e.tick % interrupts::TIMER_HZ, style(e.kind).2, e.text())).collect();
+                let path = sys.shell.fs().free_path("/Documents", "activity.txt");
+                let saved = sys.shell.change_files(|fs| {
+                    fs.ensure_home();
+                    fs.write(&path, &text, false)
+                });
+                if saved.is_ok() {
+                    sys.ask(Request::Toast("check-20", theme::GREEN, String::from("Events saved"), path));
+                }
+            }
+            CLEAR => self.since = interrupts::ticks(),
+            FILTER.. => self.filter = (id - FILTER) as usize,
             _ => {
                 if let Some(d) = DEMOS.iter().find(|d| d.2 == id) {
                     start_demo(d.0, sys);
