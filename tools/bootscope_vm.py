@@ -17,6 +17,8 @@ import threading
 import time
 
 READY = "BOOTSCOPE READY"
+# BOOTSCOPE_TCP=1 tries the Windows way on other systems.
+USE_SOCKET_FILES = hasattr(socket, "AF_UNIX") and not os.environ.get("BOOTSCOPE_TCP")
 PROMPT_RE = re.compile(r"BootScope:[^\n>]*> ")
 
 # QEMU `sendkey` names for characters that are not plain letters/digits.
@@ -59,8 +61,8 @@ class BootScopeVM:
     def __init__(self, image=None, extra_args=(), disk=None, window=False, virtio=True):
         self.image = image or find_image()
         self.dir = tempfile.mkdtemp(prefix="bootscope-")
-        self.monitor_path = os.path.join(self.dir, "monitor.sock")
-        self.serial_path = os.path.join(self.dir, "serial.sock")
+        self.monitor_address = self._new_address("monitor")
+        self.serial_address = self._new_address("serial")
         args = [
             "qemu-system-x86_64",
             # snapshot=on: the boot image is never written, so several VMs
@@ -68,8 +70,8 @@ class BootScopeVM:
             "-drive", f"format=raw,file={self.image},if=ide,index=0,snapshot=on",
             "-m", "512M",
             "-rtc", "base=localtime",
-            "-monitor", f"unix:{self.monitor_path},server,nowait",
-            "-serial", f"unix:{self.serial_path},server,nowait",
+            "-monitor", f"{self._qemu_address(self.monitor_address)},server,nowait",
+            "-serial", f"{self._qemu_address(self.serial_address)},server,nowait",
             "-no-reboot",
         ]
         if virtio:
@@ -81,18 +83,30 @@ class BootScopeVM:
         self.log_path = os.path.join(self.dir, "qemu.log")
         self.qemu = subprocess.Popen(list(args) + list(extra_args),
                                      stdout=subprocess.DEVNULL, stderr=open(self.log_path, "w"))
-        self.monitor = self._connect(self.monitor_path)
-        self.serial = self._connect(self.serial_path)
+        self.monitor = self._connect(self.monitor_address)
+        self.serial = self._connect(self.serial_address)
         self.output = ""  # everything received on the serial port
         self.lock = threading.Lock()
         self.listeners = []
         threading.Thread(target=self._read_serial, daemon=True).start()
 
-    def _connect(self, path):
+    def _new_address(self, name):
+        """Where to reach QEMU: a socket file, or a local port on Windows,
+        where Python has no socket files."""
+        if USE_SOCKET_FILES:
+            return os.path.join(self.dir, name + ".sock")
+        with socket.create_server(("127.0.0.1", 0)) as free:  # the system picks a free port
+            return free.getsockname()
+
+    @staticmethod
+    def _qemu_address(address):
+        return f"unix:{address}" if USE_SOCKET_FILES else f"tcp:{address[0]}:{address[1]}"
+
+    def _connect(self, address):
         for _ in range(100):
             try:
-                sock = socket.socket(socket.AF_UNIX)
-                sock.connect(path)
+                sock = socket.socket(socket.AF_UNIX if USE_SOCKET_FILES else socket.AF_INET)
+                sock.connect(address)
                 return sock
             except OSError:
                 if self.qemu.poll() is not None:
@@ -192,7 +206,7 @@ class BootScopeVM:
         path = os.path.abspath(path)
         if os.path.exists(path):
             os.remove(path)
-        self.monitor_cmd(f"screendump {path} -f png")
+        self.monitor_cmd(f"screendump {path.replace(os.sep, '/')} -f png")
         for _ in range(100):
             if os.path.exists(path) and os.path.getsize(path) > 0:
                 time.sleep(0.2)
