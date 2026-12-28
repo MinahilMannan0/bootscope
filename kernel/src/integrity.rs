@@ -36,13 +36,14 @@ pub fn fnv1a_with_one_bit_flipped(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// The kernel's ELF file as the bootloader loaded it into memory.
-/// Returns None if physical memory is not mapped.
+/// The fixed part (code and constants, see elf.rs) of the kernel's ELF file, as
+/// the bootloader loaded it into memory. None if physical memory is not mapped.
 pub fn kernel_image(info: &SystemInfo) -> Option<&'static [u8]> {
     let offset = info.physical_memory_offset?;
     let start = offset.checked_add(info.kernel_addr)?;
     // SAFETY: we asked the bootloader (BOOTLOADER_CONFIG in main.rs) to map all
     // physical memory starting at `offset`, and it reports that the kernel file
     // occupies kernel_addr .. kernel_addr + kernel_len. We only read it.
-    Some(unsafe { core::slice::from_raw_parts(start as *const u8, info.kernel_len as usize) })
+    let file = unsafe { core::slice::from_raw_parts(start as *const u8, info.kernel_len as usize) };
+    crate::elf::fixed_part(file)
 }

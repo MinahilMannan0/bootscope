@@ -114,7 +114,7 @@ Inside BootScope type for example `ask why was evil killed?`. The copilot (Claud
 
 ```
 cargo run -- --boot-test          # boots headless, waits for the shell
-python3 tools/test_features.py    # 24 checks: paging, threads, user mode, desktop, disk...
+python3 tools/test_features.py    # 26 checks: paging, threads, user mode, desktop, disk...
 ```
 
 GitHub Actions runs both on every push.
@@ -166,7 +166,7 @@ crash stack
 | `kernel/src/console.rs`, `statusbar.rs`, `panic_screen.rs` | Text console, status bar, panic screen |
 | `kernel/src/keyboard.rs` | Scancodes to keys (arrows, Ctrl, Caps Lock, F12) |
 | `kernel/src/task.rs` | Cooperative tasks |
-| `kernel/src/sysinfo.rs`, `rtc.rs`, `integrity.rs`, `power.rs`, `port.rs` | System info, clock, integrity demo, power, I/O ports |
+| `kernel/src/sysinfo.rs`, `rtc.rs`, `integrity.rs`, `elf.rs`, `power.rs`, `port.rs` | System info, clock, integrity demo, power, I/O ports |
 | `build.rs` | Builds the bootable disk image and the known-good kernel hash |
 | `src/main.rs` | Starts QEMU (window, `--headless`, `--boot-test`, data disk) |
 | `tools/` | Python: VM driver, dashboard, copilot, feature tests, screenshots |

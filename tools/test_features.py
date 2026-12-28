@@ -49,6 +49,12 @@ def shell_tests(shots):
     check("PS/2 mouse found", "mouse ready on IRQ 12" in text)
     check("virtio pointer found", "Pointer ready (virtio-tablet" in text)
 
+    good = re.search(r"Kernel image measured: (0x[0-9a-f]+)", text).group(1)
+    out = vm.run("integrity")
+    check("integrity: unchanged kernel gives the same hash", "Result: MATCH" in out and good in out, out)
+    out = vm.run("integrity simulate")
+    check("integrity: one flipped bit is noticed", "Result: MISMATCH" in out, out)
+
     out = vm.run("vm demo")
     check("paging: map, use and unmap a page", "Hello from a freshly mapped page!" in out and "after unmap" in out, out)
     out = vm.run("thread start counter")

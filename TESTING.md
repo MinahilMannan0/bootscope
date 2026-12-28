@@ -1,7 +1,8 @@
 # BootScope - Testing
 
-All tests are run manually in QEMU on Windows 10 with `cargo run`.
-Before submission, run every test again from a clean build and tick the last column.
+BootScope is tested in two ways: automatic tests that run on every push, and the manual list below for
+QEMU on Windows 10. Before submission, run the manual list from a clean build and tick the last column.
+Press F12 first for the tests that need the full-screen shell.
 
 **Clean build:** `cargo clean` then `cargo run`.
 
@@ -10,16 +11,20 @@ kernel prints `BOOTSCOPE READY` on the serial port, and fails on a panic or afte
 GitHub Actions runs it on every push (`.github/workflows/boot-test.yml`).
 
 **Automatic feature tests:** `python3 tools/test_features.py` boots four virtual
-machines and makes 24 checks from the outside, by typing, clicking and reading the serial port:
+machines and makes 26 checks from the outside, by typing, clicking and reading the serial port:
 paging demo, kernel threads and preemption, ring-3 programs and their faults, folders, files surviving
-a reboot, the desktop (speed, saving from the Editor, all apps at once) old hardware without virtio, and 1,500 random clicks and keys. CI runs it after the boot test.
+a reboot, the desktop (speed, saving from the Editor, all apps at once), old hardware without virtio, and 1,500 random clicks and keys. CI runs it after the boot test.
+
+**Why not Vitest, Jest or `cargo test`?** Vitest and Jest test JavaScript, and the kernel is Rust. Rust's
+own `cargo test` needs an operating system to run on, and here the kernel IS the operating system. So
+the tests start the real system in QEMU and use it from the outside, like a person would.
 
 ## Build and boot
 
 | # | Test | Expected result | Result |
 |---|---|---|---|
 | B1 | `cargo run` after `cargo clean` | Builds without errors, QEMU opens | ☐ |
-| B2 | Boot sequence | Banner, progress bar fills, 11 `[ OK ]` lines, `BootScope>` prompt | ☐ |
+| B2 | Boot sequence | Logo and progress bar, then the desktop with Learn and Activity open | ☐ |
 | B3 | PowerShell output | Disk image path, known-good kernel hash and kernel size printed | ☐ |
 | B4 | Status bar | Date, time and uptime update every second | ☐ |
 | B5 | Cursor | Blinks after the prompt | ☐ |
@@ -36,8 +41,8 @@ a reboot, the desktop (speed, saving from the Editor, all apps at once) old hard
 | K7 | Type `echo a`, `echo b`, then press Up, Up, Down | Prompt shows `echo a`, then `echo b` | ☐ |
 | K6 | Hold a key (more than 64 characters) | Input stops at 64 characters, no crash | ☐ |
 | K7 | `abcxyz` | Red "Unknown command" message, new prompt | ☐ |
-| K8 | `help` | 5 groups of commands with headings | ☐ |
-| K9 | `about`, `version` | Name, version 0.4.0, description | ☐ |
+| K8 | `help` | 7 groups of commands with headings | ☐ |
+| K9 | `about`, `version` | Name, version 1.0.0, description | ☐ |
 | K10 | `echo hello world` | `hello world` | ☐ |
 | K11 | `history` | Numbered list of recent commands (max 10) | ☐ |
 | K12 | `clear` | Text area cleared, status bar stays | ☐ |
@@ -56,16 +61,16 @@ a reboot, the desktop (speed, saving from the Editor, all apps at once) old hard
 
 | # | Input | Expected result | Result |
 |---|---|---|---|
-| F1 | `ls` | `readme.txt` listed | ☐ |
+| F1 | `ls` | `docs/` and `readme.txt` listed | ☐ |
 | F2 | `write notes.txt Hello` then `cat notes.txt` | `Hello` | ☐ |
 | F3 | `append notes.txt World` then `cat notes.txt` | Two lines | ☐ |
 | F4 | `touch empty.txt` then `ls` | `empty.txt` with 0 bytes | ☐ |
 | F5 | `touch empty.txt` again | Error: file already exists | ☐ |
 | F6 | `cat missing.txt` | Error: file not found | ☐ |
 | F7 | `rm notes.txt` then `ls` | File gone | ☐ |
-| F8 | `touch bad/name` | Error: invalid name | ☐ |
+| F8 | `touch bad*name` | Error: invalid name | ☐ |
 | F9 | `write notes.txt` (no text) | Usage message | ☐ |
-| F10 | `reboot` then `ls` | Only `readme.txt` (RAM file system is cleared) | ☐ |
+| F10 | `reboot` then `ls` | The files are still there (loaded from the data disk) | ☐ |
 
 ## Tasks
 
