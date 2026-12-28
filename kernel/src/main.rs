@@ -9,12 +9,15 @@ extern crate alloc;
 mod activity;
 mod allocator;
 mod ata;
+mod calc;
+mod clipboard;
 mod console;
 mod desktop;
 mod display;
 mod elf;
 mod fs;
 mod gfx;
+mod html;
 mod hostlink;
 mod gdt;
 mod integrity;
@@ -22,15 +25,20 @@ mod interrupts;
 mod keyboard;
 mod memory;
 mod mouse;
+mod net;
 mod panic_screen;
 mod pci;
+mod pager;
+mod picture;
 mod port;
 mod power;
+mod prefs;
 mod process;
 mod rtc;
 mod serial;
 mod shell;
 mod shell_ext;
+mod shell_tools;
 mod splash;
 mod statusbar;
 mod storage;
@@ -57,7 +65,7 @@ const OS_NAME: &str = "BootScope";
 const OS_VERSION: &str = env!("CARGO_PKG_VERSION"); // taken from kernel/Cargo.toml
 
 /// Number of boot steps, for the progress bar.
-const BOOT_STEPS: usize = 16;
+const BOOT_STEPS: usize = 18;
 /// Pause after each boot step, in timer ticks (1 tick = 10 ms), so people can
 /// follow the splash screen. Increase for a slower boot animation.
 const BOOT_PAUSE_TICKS: u64 = 5;
@@ -69,6 +77,8 @@ const EARLY_PAUSE_SPINS: u64 = 1_000_000;
 pub static BOOTLOADER_CONFIG: BootloaderConfig = {
     let mut config = BootloaderConfig::new_default();
     config.mappings.physical_memory = Some(Mapping::Dynamic);
+    // Packing and unpacking pictures needs far more than the default 80 KiB.
+    config.kernel_stack_size = 1024 * 1024;
     config
 };
 
@@ -219,7 +229,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // 8: file system
     // 8: disk and file system - files are loaded from the data disk if one
     // is attached, otherwise we start with a fresh file system in RAM.
-    let fs = match storage::init() {
+    let mut fs = match storage::init() {
         Some((model, bytes)) => {
             log.ok(&mut console, format_args!("ATA data disk found: '{model}', {} MiB (PIO, primary slave)",
                 bytes / (1024 * 1024)));
@@ -229,8 +239,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                     fs
                 }
                 None => {
-                    let fs = fs::RamFs::new();
-                    let saved = storage::save(&fs).is_ok();
+                    let mut fs = fs::RamFs::new();
+                    let saved = storage::save(&mut fs).is_ok();
                     log.ok(&mut console, format_args!("Empty disk formatted with BSFS ({})",
                         if saved { "saved" } else { "write failed" }));
                     fs
@@ -242,6 +252,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             fs::RamFs::new()
         }
     };
+    if let Some(first) = storage::swap_area() {
+        pager::use_swap(first);
+        log.ok(&mut console, format_args!("Memory on demand ready; {} MiB of the disk is swap space", pager::SLOTS * 4 / 1024));
+    } else {
+        log.ok(&mut console, format_args!("Memory on demand ready (no disk space for swap)"));
+    }
+    fs.ensure_home();
     let mut shell = Shell::new(fs);
 
     // 9: scheduler with two background tasks
@@ -261,6 +278,13 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         log.ok(&mut console, format_args!("Pointer ready (virtio-tablet: exact positions, interrupt-driven)"));
     } else {
         log.ok(&mut console, format_args!("No virtio pointer: using the PS/2 mouse"));
+    }
+    match net::init() {
+        Some(mac) => {
+            net::read_settings(shell.fs());
+            log.ok(&mut console, format_args!("Network card ready ({mac}); asking the network for an address"));
+        }
+        None => log.ok(&mut console, format_args!("No network card: BootScope is offline")),
     }
     log.ok(&mut console, format_args!("Command shell ready"));
 

@@ -4,7 +4,9 @@ mod activity;
 mod calculator;
 mod editor;
 mod files;
+mod internet;
 mod learn;
+mod memory;
 mod monitor;
 mod paint;
 mod settings;
@@ -22,11 +24,22 @@ pub fn create(id: AppId) -> Box<dyn App> {
         AppId::Files => Box::new(files::Files::new()),
         AppId::Editor => Box::new(editor::Editor::new()),
         AppId::Paint => Box::new(paint::Paint::new()),
+        AppId::Internet => Box::new(internet::Internet::new()),
+        AppId::Memory => Box::new(memory::Memory::new()),
         AppId::Monitor => Box::new(monitor::Monitor::new()),
         AppId::Calculator => Box::new(calculator::Calculator::new()),
         AppId::Snake => Box::new(snake::Snake::new()),
         AppId::Settings => Box::new(settings::Settings::new()),
     }
+}
+
+/// Make a picture the wallpaper. A copy is saved, so it is there next time.
+fn use_as_wallpaper(picture: crate::picture::Picture, sys: &mut super::Sys) {
+    use crate::wallpaper;
+    let png = crate::picture::encode_png(picture.w, picture.h, &picture.px);
+    let _ = sys.shell.change_files(|fs| fs.write_bytes(wallpaper::FILE, png));
+    wallpaper::set_own(Some(picture));
+    sys.ask(super::Request::Wallpaper(wallpaper::PALETTES.len()));
 }
 
 /// Start a program or a demo thread and tell the user if that failed.

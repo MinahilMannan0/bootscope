@@ -8,7 +8,8 @@ if you want to change a font or an icon:
     python3 tools/assets/build_assets.py <folder>
 
 <folder> must contain Inter.ttf, JBM.ttf (JetBrains Mono) and package/icons/
-(the unpacked `lucide-static` npm package). Needs Pillow, Node and Playwright.
+(the unpacked `lucide-static` npm package). Needs Pillow, fonttools, Node and Playwright.
+With --icons after the folder, only the icons are rebuilt.
 
 fonts.bin   for each font: 16-byte header, glyph table, 8-bit coverage pixels.
             Every glyph is stored 4 times, shifted by 0, 1/4, 1/2 and 3/4 pixel,
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 
+from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
 SRC = os.path.abspath(sys.argv[1])
@@ -29,17 +31,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "kernel", "assets")
 
 ASCII = [chr(c) for c in range(32, 127)]
-EXTRA = list("°±·×÷−–—…•→←↑↓✓‘’“”é")
+EXTRA = list("°±·×÷−–—…•→←↑↓✓‘’“”é√πθ²³¹⁻ⁿ∞")
+# For web pages: western and central European letters, Greek, common signs.
+LATIN = [chr(c) for c in range(0xA1, 0x180) if c != 0xAD]
+WEB = LATIN + [chr(c) for c in range(0x391, 0x3CA) if c != 0x3A2] + list(
+    "‚„†‡‰′″‹›⁄€№™⁰⁴⁵⁶⁷⁸⁹₀₁₂₃₄∂∆∏∑∫≈≠≤≥■□▪▲△▶▷▼▽◀◁◆◇○●★☆✗↔↗↩⌘─│├└┌┐┘┤┬┴┼")
 DIGITS = list("0123456789:. %-")
 # (file, size in pixels, weight, characters). The order is the FontId order in gfx.rs.
 FONTS = [
-    ("Inter.ttf", 12, 450, ASCII + EXTRA),
-    ("Inter.ttf", 14, 440, ASCII + EXTRA),
-    ("Inter.ttf", 14, 620, ASCII + EXTRA),
-    ("Inter.ttf", 20, 640, ASCII + EXTRA),
-    ("Inter.ttf", 32, 660, ASCII + EXTRA),
+    ("Inter.ttf", 12, 450, ASCII + EXTRA + WEB),
+    ("Inter.ttf", 14, 440, ASCII + EXTRA + WEB),
+    ("Inter.ttf", 14, 620, ASCII + EXTRA + WEB),
+    ("Inter.ttf", 20, 640, ASCII + EXTRA + WEB),
+    ("Inter.ttf", 32, 660, ASCII + EXTRA + LATIN),
     ("Inter.ttf", 56, 300, DIGITS),
-    ("JBM.ttf", 14, 430, ASCII + EXTRA),
+    ("JBM.ttf", 14, 430, ASCII + EXTRA + WEB),
     ("JBM.ttf", 14, 700, ASCII + EXTRA),
 ]
 
@@ -55,10 +61,16 @@ APPS = {
     "calc": ("#ffab5e", "#ee6a24", "calculator"),
     "snake": ("#a5dc4e", "#4c9f2a", "gamepad-2"),
     "settings": ("#a3adbf", "#5b6577", "settings"),
+    "internet": ("#5ee0e6", "#1b74d8", "globe"),
+    "memory": ("#b59bff", "#6b46d6", "memory-stick"),
 }
 GLYPHS = """folder file-text x minus square search power chevron-right chevron-left plus trash-2
 save play cpu memory-stick hard-drive clock zap shield-alert layers arrow-up monitor check info
-rotate-ccw layout-grid circle-stop eraser keyboard terminal mouse-pointer moon sun bell""".split()
+rotate-ccw layout-grid circle-stop eraser keyboard terminal mouse-pointer moon sun bell
+copy clipboard-paste scissors image download globe wifi wifi-off refresh-cw house star arrow-up-right arrow-left arrow-right
+undo-2 redo-2 paint-bucket pipette type spray-can circle triangle slash square-dashed zoom-in zoom-out
+flip-horizontal rotate-cw list folder-plus file-plus archive-restore sliders-horizontal pause network brush
+file ellipsis lock lock-open replace crop pencil folder-open database""".split()
 
 
 def lucide(name):
@@ -104,7 +116,8 @@ def build_fonts():
             font.set_variation_by_axes([weight])
         ascent, descent = font.getmetrics()
         table, pixels = bytearray(), bytearray()
-        chars = sorted(set(chars), key=ord)
+        known = TTFont(os.path.join(SRC, file)).getBestCmap()
+        chars = sorted((c for c in set(chars) if ord(c) in known), key=ord)
         for ch in chars:
             table += struct.pack("<IHH", ord(ch), round(font.getlength(ch) * 64), 0)
             for phase in range(4):
@@ -152,5 +165,6 @@ def build_icons():
     print("icons.bin", 4 + len(table) + len(pixels))
 
 
-build_fonts()
+if "--icons" not in sys.argv:
+    build_fonts()
 build_icons()

@@ -9,26 +9,12 @@ use crate::keyboard::Key;
 use crate::sysinfo::{region_kind_name, SystemInfo};
 use crate::task::{self, Scheduler};
 use crate::{allocator, integrity, interrupts, rtc};
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt::Write;
 
-const MAX_INPUT: usize = 64; // longest command line we accept
-const HISTORY_SIZE: usize = 10; // how many past commands we remember
-
-/// One line of text stored in a fixed-size array.
-#[derive(Clone, Copy)]
-struct Line {
-    bytes: [u8; MAX_INPUT],
-    len: usize,
-}
-
-impl Line {
-    const EMPTY: Line = Line { bytes: [0; MAX_INPUT], len: 0 };
-
-    fn as_str(&self) -> &str {
-        // Our keyboard only produces ASCII, so this cannot fail; "" is a safe fallback.
-        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
-    }
-}
+const MAX_INPUT: usize = 400; // longest command line we accept
+const HISTORY_SIZE: usize = 100; // how many past commands we remember
 
 /// Everything a command may need besides the shell itself.
 pub struct Kernel<'a, 'b> {
@@ -38,23 +24,35 @@ pub struct Kernel<'a, 'b> {
 }
 
 pub struct Shell {
-    input: Line,
-    history: [Line; HISTORY_SIZE],
-    history_count: usize,
-    /// Which history entry Up/Down is showing; `history_count` = the new line.
+    input: String, // ASCII, like our keyboard
+    cursor: usize, // where the next letter goes
+    history: Vec<String>,
+    /// Which history entry Up/Down is showing; `history.len()` = the new line.
     browse: usize,
     fs: RamFs,
     /// Set by the `desktop` command; the main loop then starts the GUI.
     pub desktop_request: bool,
     /// Set by the `textmode` command; the desktop then closes.
     pub textmode_request: bool,
+    /// Set by the `open` command: a file or the name of an app.
+    pub open_request: Option<String>,
     /// When `ask` is waiting for the copilot: (start tick, answer started?).
     asking: Option<(u64, bool)>,
+    /// A network job that a command waits for.
+    pub job: Option<(u32, crate::shell_tools::Then)>,
 }
 
 impl Shell {
     pub fn new(fs: RamFs) -> Self {
-        Shell { input: Line::EMPTY, history: [Line::EMPTY; HISTORY_SIZE], history_count: 0, browse: 0, fs, desktop_request: false, textmode_request: false, asking: None }
+        Shell {
+            input: String::new(), cursor: 0, history: Vec::new(), browse: 0, fs, desktop_request: false,
+            textmode_request: false, open_request: None, asking: None, job: None,
+        }
+    }
+
+    /// Is a command still waiting for something? Then there is no prompt.
+    fn waiting(&self) -> bool {
+        self.asking.is_some() || self.job.is_some()
     }
 
     /// Show output from user programs and report finished threads, then
@@ -70,12 +68,19 @@ impl Shell {
         }) {
             events.push((id, name, code, crate::process::take_fault(id)));
         }
+        // Answers from the network end the waiting, so the prompt comes back.
+        let answered = self.check_job(console);
+        if answered && !self.waiting() {
+            crate::serial_println!("\n@job-done");
+            self.prompt(console);
+            let _ = write!(console, "{}", self.input);
+        }
         if out.is_empty() && events.is_empty() {
             return;
         }
         // Erase the prompt line; it is drawn again below the new output.
-        let prompt_len = "BootScope:> ".len() + self.fs.cwd().len() + self.input.len;
-        for _ in 0..if self.asking.is_some() { 0 } else { prompt_len } {
+        let prompt_len = "BootScope:> ".len() + self.fs.cwd().len() + self.input.len();
+        for _ in 0..if self.waiting() { 0 } else { prompt_len } {
             console.backspace();
         }
         if !out.is_empty() {
@@ -98,9 +103,10 @@ impl Shell {
             }
         }
         console.set_color(Color::TEXT);
-        if self.asking.is_none() {
+        if !self.waiting() {
             self.prompt(console);
-            let _ = write!(console, "{}", self.input.as_str());
+            let _ = write!(console, "{}", self.input);
+            self.move_cursor(self.cursor, console);
         }
     }
 
@@ -158,7 +164,7 @@ impl Shell {
 
     /// Run a command as if the user had typed it (buttons in the desktop).
     pub fn type_command(&mut self, command: &str, k: &mut Kernel) {
-        self.replace_input(Line::EMPTY, k.console);
+        self.replace_input(String::new(), 0, k.console);
         for c in command.chars() {
             self.handle_key(Key::Char(c), k);
         }
@@ -170,8 +176,8 @@ impl Shell {
         -> Result<R, crate::fs::FsError>
     {
         let result = change(&mut self.fs)?;
-        if crate::storage::present() {
-            let _ = crate::storage::save(&self.fs);
+        if crate::storage::present() && crate::storage::save(&mut self.fs).is_err() {
+            return Err(crate::fs::FsError::DiskFull);
         }
         Ok(result)
     }
@@ -184,53 +190,144 @@ impl Shell {
 
     /// React to one key press.
     pub fn handle_key(&mut self, key: Key, k: &mut Kernel) {
+        if let (Key::Ctrl('c'), Some((job, _))) = (key, &self.job) {
+            crate::net::cancel(*job);
+            self.job = None;
+            let _ = writeln!(k.console, "Stopped.");
+            return self.prompt(k.console);
+        }
+        let end = self.input.len();
         match key {
-            Key::Char(c) => {
-                // Buffer limit: extra characters are ignored instead of overflowing.
-                if c.is_ascii() && self.input.len < MAX_INPUT {
-                    self.input.bytes[self.input.len] = c as u8;
-                    self.input.len += 1;
-                    let _ = write!(k.console, "{c}");
-                }
+            Key::Char(c) => self.insert(c.encode_utf8(&mut [0; 4]), k.console),
+            Key::Ctrl('v') => {
+                let text = crate::clipboard::text().unwrap_or_default();
+                self.insert(text.lines().next().unwrap_or(""), k.console);
             }
-            Key::Backspace => {
-                // Only erase what the user typed, never the prompt.
-                if self.input.len > 0 {
-                    self.input.len -= 1;
+            // Only erase what the user typed, never the prompt.
+            Key::Backspace if self.cursor > 0 => {
+                if self.cursor == end {
+                    self.input.pop();
+                    self.cursor -= 1;
                     k.console.backspace();
+                } else {
+                    let mut line = self.input.clone();
+                    line.remove(self.cursor - 1);
+                    self.replace_input(line, self.cursor - 1, k.console);
                 }
             }
+            Key::Delete if self.cursor < end => {
+                let mut line = self.input.clone();
+                line.remove(self.cursor);
+                self.replace_input(line, self.cursor, k.console);
+            }
+            Key::Left if self.cursor > 0 => self.move_cursor(self.cursor - 1, k.console),
+            Key::Right if self.cursor < end => self.move_cursor(self.cursor + 1, k.console),
+            Key::Home | Key::Ctrl('a') => self.move_cursor(0, k.console),
+            Key::End | Key::Ctrl('e') => self.move_cursor(end, k.console),
+            Key::Ctrl('u') => self.replace_input(String::new(), 0, k.console),
+            Key::Ctrl('c') => {
+                let _ = writeln!(k.console, "^C");
+                self.input.clear();
+                self.cursor = 0;
+                self.prompt(k.console);
+            }
+            Key::Tab => self.complete(k.console),
             Key::Enter => {
+                self.move_cursor(end, k.console);
                 let _ = writeln!(k.console);
-                let line = self.input; // copy the typed line
-                self.input = Line::EMPTY; // and reset for the next command
-                self.execute(line.as_str().trim(), k);
-                self.browse = self.history_count; // Up starts from the newest again
-                if self.asking.is_none() {
+                let line = core::mem::take(&mut self.input);
+                self.cursor = 0;
+                self.execute(line.trim(), k);
+                self.browse = self.history.len(); // Up starts from the newest again
+                if !self.waiting() {
                     self.prompt(k.console);
                 }
             }
             // Up/Down walk through earlier commands, like a real terminal.
             Key::Up if self.browse > 0 => {
                 self.browse -= 1;
-                self.replace_input(self.history[self.browse], k.console);
+                let line = self.history[self.browse].clone();
+                self.replace_input(line, usize::MAX, k.console);
             }
-            Key::Down if self.browse < self.history_count => {
+            Key::Down if self.browse < self.history.len() => {
                 self.browse += 1;
-                let line = if self.browse == self.history_count { Line::EMPTY } else { self.history[self.browse] };
-                self.replace_input(line, k.console);
+                let line = self.history.get(self.browse).cloned().unwrap_or_default();
+                self.replace_input(line, usize::MAX, k.console);
             }
             _ => {} // the other keys mean nothing to the shell
         }
     }
 
+    /// Put text at the cursor.
+    fn insert(&mut self, text: &str, console: &mut Console) {
+        let text: String = text.chars().filter(|c| (' '..='~').contains(c)).collect();
+        if self.input.len() + text.len() > MAX_INPUT {
+            return;
+        }
+        if self.cursor == self.input.len() {
+            self.input += &text;
+            self.cursor += text.len();
+            let _ = write!(console, "{text}");
+        } else {
+            let mut line = self.input.clone();
+            line.insert_str(self.cursor, &text);
+            self.replace_input(line, self.cursor + text.len(), console);
+        }
+    }
+
+    fn move_cursor(&mut self, to: usize, console: &mut Console) {
+        self.cursor = to;
+        console.set_caret(self.input.len() - to);
+    }
+
     /// Erase the typed text on screen and show `line` instead.
-    fn replace_input(&mut self, line: Line, console: &mut Console) {
-        for _ in 0..self.input.len {
+    fn replace_input(&mut self, line: String, cursor: usize, console: &mut Console) {
+        for _ in 0..self.input.len() {
             console.backspace();
         }
         self.input = line;
-        let _ = write!(console, "{}", line.as_str());
+        let _ = write!(console, "{}", self.input);
+        self.move_cursor(cursor.min(self.input.len()), console);
+    }
+
+    /// The Tab key: finish the word that was begun, if only one thing fits.
+    fn complete(&mut self, console: &mut Console) {
+        if self.cursor != self.input.len() || self.input.is_empty() {
+            return;
+        }
+        let start = self.input.rfind(' ').map_or(0, |i| i + 1);
+        let word = String::from(&self.input[start..]);
+        let fits: Vec<String> = if start == 0 {
+            let mut names: Vec<&str> = all_help().flat_map(|g| g.1.iter()).flat_map(|c| c.0.split(" / "))
+                .filter_map(|c| c.split(' ').next()).filter(|c| c.starts_with(&word)).collect();
+            names.sort_unstable();
+            names.dedup();
+            names.into_iter().map(String::from).collect()
+        } else {
+            let (dir, name) = word.rfind('/').map_or(("", word.as_str()), |i| word.split_at(i + 1));
+            let list = self.fs.list(if dir.is_empty() { "." } else { dir }).unwrap_or_default();
+            list.iter().filter(|f| f.name().starts_with(name) && !(name.is_empty() && f.name().starts_with('.')))
+                .map(|f| alloc::format!("{dir}{}{}", f.name(), if f.is_dir { "/" } else { "" })).collect()
+        };
+        let Some(first) = fits.first() else { return };
+        // The part that all of them have in common.
+        let same = fits.iter().fold(first.len(), |n, f| n.min(f.bytes().zip(first.bytes()).take_while(|(a, b)| a == b).count()));
+        if same > word.len() {
+            let mut more = String::from(&first[word.len()..same]);
+            if fits.len() == 1 && !first.ends_with('/') {
+                more.push(' ');
+            }
+            self.insert(&more, console);
+        } else if fits.len() > 1 {
+            console.set_color(Color::DIM);
+            let _ = write!(console, "\n");
+            for f in fits.iter().take(60) {
+                let _ = write!(console, "{f}  ");
+            }
+            let _ = writeln!(console);
+            self.prompt(console);
+            let _ = write!(console, "{}", self.input);
+        }
     }
 
     /// Split the line into command + arguments and run it.
@@ -257,7 +354,7 @@ impl Shell {
             "echo" => {
                 let _ = writeln!(console, "{args}");
             }
-            "clear" => console.clear(),
+            "clear" | "cls" => console.clear(),
             "history" => self.cmd_history(console),
             // System
             "info" => self.cmd_info(k),
@@ -269,22 +366,26 @@ impl Shell {
             "crash" => cmd_crash(console, args),
             "integrity" => cmd_integrity(console, k.info, args),
             // Files
-            "ls" => self.cmd_ls(console, args),
+            "ls" | "dir" => self.cmd_ls(console, args.trim_matches('"')),
             "tree" => self.cmd_tree(console),
             "pwd" => {
                 let _ = writeln!(console, "{}", self.fs.cwd());
             }
             "cd" => {
-                if let Err(e) = self.fs.cd(args) {
+                if let Err(e) = self.fs.cd(args.trim_matches('"')) {
                     error(console, format_args!("cd: {args}: {e}"));
                 }
             }
-            "cat" => self.cmd_cat(console, args),
-            "touch" | "mkdir" | "rm" => {
+            "cat" | "type" => self.cmd_cat(console, args.trim_matches('"')),
+            "touch" | "mkdir" | "rm" | "del" => {
+                let args = args.trim_matches('"');
                 let (result, done) = match command {
                     "touch" => (self.fs.create(args), "File created"),
                     "mkdir" => (self.fs.mkdir(args), "Directory created"),
-                    _ => (self.fs.remove(args), "Deleted"),
+                    _ => match args.strip_prefix("-r ") {
+                        Some(path) => (self.fs.remove_all(path), "Deleted with everything in it"),
+                        None => (self.fs.remove(args), "Deleted"),
+                    },
                 };
                 let changed = result.is_ok();
                 report(console, result, done);
@@ -332,7 +433,7 @@ impl Shell {
                 crate::power::shutdown();
             }
             _ => {
-                if !crate::shell_ext::dispatch(command, args, k) {
+                if !self.tools(command, args, k) && !crate::shell_ext::dispatch(command, args, k) {
                     error(k.console, format_args!("Unknown command: '{command}'. Type 'help' for a list."));
                 }
             }
@@ -340,24 +441,19 @@ impl Shell {
     }
 
     fn save_to_history(&mut self, text: &str) {
-        let mut line = Line::EMPTY;
-        line.bytes[..text.len()].copy_from_slice(text.as_bytes());
-        line.len = text.len();
-
-        if self.history_count < HISTORY_SIZE {
-            self.history[self.history_count] = line;
-            self.history_count += 1;
-        } else {
-            // Full: drop the oldest entry by shifting everything one place left.
-            self.history.copy_within(1.., 0);
-            self.history[HISTORY_SIZE - 1] = line;
+        if self.history.last().is_some_and(|l| l == text) {
+            return; // the same again
         }
+        if self.history.len() >= HISTORY_SIZE {
+            self.history.remove(0);
+        }
+        self.history.push(String::from(text));
     }
 
     fn cmd_history(&self, console: &mut Console) {
         console.header("Command history");
-        for (i, line) in self.history[..self.history_count].iter().enumerate() {
-            let _ = writeln!(console, "  {:>2}  {}", i + 1, line.as_str());
+        for (i, line) in self.history.iter().enumerate() {
+            let _ = writeln!(console, "  {:>3}  {line}", i + 1);
         }
     }
 
@@ -435,12 +531,12 @@ impl Shell {
         console.set_color(Color::TEXT);
     }
 
-    fn cmd_disk(&self, console: &mut Console) {
+    fn cmd_disk(&mut self, console: &mut Console) {
         console.header("Data disk (ATA PIO, primary slave)");
         match crate::storage::info() {
             Some((model, bytes)) => {
                 let _ = writeln!(console, "  model: {model}\n  size:  {} MiB", bytes / (1024 * 1024));
-                match crate::storage::save(&self.fs) {
+                match crate::storage::save(&mut self.fs) {
                     Ok(n) => console_ok(console, format_args!(
                         "  File system saved: {} entries in {} bytes ({} sectors)", self.fs.files().len(), n, n / 512)),
                     Err(e) => error(console, format_args!("  save failed: {e}")),
@@ -454,9 +550,9 @@ impl Shell {
     }
 
     /// After a change, write the file system to disk (if there is one).
-    fn autosave(&self, console: &mut Console) {
+    fn autosave(&mut self, console: &mut Console) {
         if crate::storage::present() {
-            if let Err(e) = crate::storage::save(&self.fs) {
+            if let Err(e) = crate::storage::save(&mut self.fs) {
                 error(console, format_args!("warning: could not save to disk: {e}"));
             }
         }
@@ -486,48 +582,56 @@ impl Shell {
     }
 }
 
+type Group = (&'static str, &'static [(&'static str, &'static str)]);
+
+const HELP: [Group; 5] = [
+    ("General", &[
+        ("help", "Show this list"),
+        ("about", "About BootScope"),
+        ("version", "Show the version"),
+        ("echo <text>", "Print the text back"),
+        ("clear", "Clear the screen"),
+        ("ask <question>", "Ask the AI copilot (runs on the host, see tools/)"),
+        ("desktop / textmode", "Switch to the desktop / to full-screen text (F12)"),
+        ("history", "Show earlier commands (Up/Down recall them, Tab completes)"),
+    ]),
+    ("System", &[
+        ("info", "System and boot information"),
+        ("mem", "Memory map and heap usage"),
+        ("time / uptime", "Clock time / time since boot"),
+        ("integrity", "Kernel integrity check (educational demo)"),
+        ("irq", "Interrupt statistics"),
+        ("trap", "Exception demo: a breakpoint, handled"),
+        ("crash yes / stack", "Crash on purpose: page fault / double fault"),
+    ]),
+    ("Files", &[
+        ("ls [dir] / tree", "List a directory / show all files"),
+        ("cd <dir> / pwd", "Change / show the current directory"),
+        ("mkdir <dir>", "Create a directory"),
+        ("cat <file>", "Show a file"),
+        ("touch <file>", "Create an empty file"),
+        ("write <file> <text>", "Write text to a file (append <file> <text> adds)"),
+        ("rm <path>", "Delete a file or empty directory"),
+        ("disk", "Data disk info; saves files now"),
+    ]),
+    ("Tasks", &[
+        ("ps", "List running tasks"),
+        ("spawn <task>", "Start a task: primes, clock, cursor"),
+        ("kill <pid>", "Stop a task"),
+    ]),
+    ("Power", &[
+        ("reboot", "Restart the computer"),
+        ("shutdown", "Power off (QEMU only)"),
+    ]),
+];
+
+/// Every command: the ones here, in shell_ext.rs and in shell_tools.rs.
+fn all_help() -> impl Iterator<Item = Group> {
+    HELP.iter().chain(crate::shell_ext::HELP).chain(crate::shell_tools::HELP).copied()
+}
+
 fn cmd_help(console: &mut Console) {
-    let groups: [(&str, &[(&str, &str)]); 5] = [
-        ("General", &[
-            ("help", "Show this list"),
-            ("about", "About BootScope"),
-            ("version", "Show the version"),
-            ("echo <text>", "Print the text back"),
-            ("clear", "Clear the screen"),
-            ("ask <question>", "Ask the AI copilot (runs on the host, see tools/)"),
-            ("desktop / textmode", "Switch to the desktop / to full-screen text (F12)"),
-            ("history", "Show the last 10 commands (Up/Down recall them)"),
-        ]),
-        ("System", &[
-            ("info", "System and boot information"),
-            ("mem", "Memory map and heap usage"),
-            ("time / uptime", "Clock time / time since boot"),
-            ("integrity", "Kernel integrity check (educational demo)"),
-            ("irq", "Interrupt statistics"),
-            ("trap", "Exception demo: a breakpoint, handled"),
-            ("crash yes / stack", "Crash on purpose: page fault / double fault"),
-        ]),
-        ("Files", &[
-            ("ls [dir] / tree", "List a directory / show all files"),
-            ("cd <dir> / pwd", "Change / show the current directory"),
-            ("mkdir <dir>", "Create a directory"),
-            ("cat <file>", "Show a file"),
-            ("touch <file>", "Create an empty file"),
-            ("write <file> <text>", "Write text to a file (append <file> <text> adds)"),
-            ("rm <path>", "Delete a file or empty directory"),
-            ("disk", "Data disk info; saves files now"),
-        ]),
-        ("Tasks", &[
-            ("ps", "List running tasks"),
-            ("spawn <task>", "Start a task: primes, clock, cursor"),
-            ("kill <pid>", "Stop a task"),
-        ]),
-        ("Power", &[
-            ("reboot", "Restart the computer"),
-            ("shutdown", "Power off (QEMU only)"),
-        ]),
-    ];
-    for (title, commands) in groups.iter().copied().chain(crate::shell_ext::HELP.iter().copied()) {
+    for (title, commands) in all_help() {
         console.header(title);
         for (name, description) in commands {
             console.set_color(Color::ACCENT);

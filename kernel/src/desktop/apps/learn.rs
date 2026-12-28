@@ -24,7 +24,7 @@ struct Chapter {
     buttons: &'static [(&'static str, Try)],
 }
 
-const CHAPTERS: [Chapter; 9] = [
+const CHAPTERS: [Chapter; 12] = [
     Chapter {
         icon: "layout-grid", title: "Welcome",
         idea: "An operating system is the program that runs first and looks after everything else: the processor, the memory, the disk, the screen and the mouse. Other programs have to ask it for help.",
@@ -35,7 +35,7 @@ const CHAPTERS: [Chapter; 9] = [
     Chapter {
         icon: "power", title: "Starting up",
         idea: "When a computer is switched on, a tiny program called the bootloader copies the kernel from disk into memory and jumps to it.",
-        here: "Our kernel then prepares itself in 16 steps: interrupts, clock, memory, disk, pointer, and at last this desktop. The progress bar at start showed those steps.",
+        here: "Our kernel then prepares itself in 18 steps: interrupts, clock, memory, disk, pointer, and at last this desktop. The progress bar at start showed those steps.",
         code: "main.rs, splash.rs",
         buttons: &[("Show system info", Try::Command("info"))],
     },
@@ -58,7 +58,14 @@ const CHAPTERS: [Chapter; 9] = [
         idea: "Memory is divided into pages of 4 KB. A table tells the processor where each page really is. So every program can have its own private memory, even if they use the same addresses.",
         here: "The demo takes a free page, puts it at a new address, writes a sentence there, reads it back and returns the page.",
         code: "memory.rs, allocator.rs",
-        buttons: &[("Run the demo", Try::Command("vm demo")), ("Show the memory map", Try::Command("mem"))],
+        buttons: &[("Run the demo", Try::Command("vm demo")), ("Open the Memory app", Try::Open(AppId::Memory))],
+    },
+    Chapter {
+        icon: "database", title: "Paging and swap",
+        idea: "Programs often ask for more memory than they use. A clever kernel says yes at once, but gives a real page only when the program touches it. If RAM is full, pages that nobody used lately move to the disk. That is called swap.",
+        here: "The program 'hungry' fills 4 MB, but all programs together may keep only 2 MB in RAM. Watch in the Memory app how pages turn pink when they move to the disk, and come back when they are needed.",
+        code: "pager.rs",
+        buttons: &[("Run 'hungry'", Try::Start("hungry")), ("Watch its pages", Try::Open(AppId::Memory))],
     },
     Chapter {
         icon: "shield-alert", title: "Protection",
@@ -77,9 +84,16 @@ const CHAPTERS: [Chapter; 9] = [
     Chapter {
         icon: "hard-drive", title: "Files",
         idea: "A disk only knows numbered blocks of 512 bytes. The file system turns those blocks into files and folders with names.",
-        here: "Write a note in the Editor and save it. Then restart BootScope from the menu at the top left. The note is still there, because it was written to the disk.",
+        here: "Write a note, save it and restart: it is still there. A save never overwrites the old state. It writes to free places first and then changes one single block, so even a power cut cannot destroy your files.",
         code: "fs.rs, storage.rs, ata.rs",
         buttons: &[("Open Files", Try::Open(AppId::Files)), ("Write a note", Try::Open(AppId::Editor))],
+    },
+    Chapter {
+        icon: "globe", title: "Internet",
+        idea: "Data travels in small packets. One layer finds the way (IP), one makes sure that nothing is lost (TCP), one encrypts it (TLS), and on top the browser asks for a page (HTTP).",
+        here: "BootScope has its own driver for the network card and its own browser. For secure pages it checks the certificate of the website. If somebody pretends to be that website, it refuses to open it.",
+        code: "virtio/net.rs, net/, html.rs, desktop/page.rs",
+        buttons: &[("Open the browser", Try::Open(AppId::Internet)), ("Show my address", Try::Command("ip"))],
     },
     Chapter {
         icon: "monitor", title: "Graphics",
@@ -87,6 +101,13 @@ const CHAPTERS: [Chapter; 9] = [
         here: "BootScope redraws only the parts that changed, and the graphics card moves the pointer by itself. Drag this window around: only its old and new place are painted again.",
         code: "desktop/mod.rs, gfx.rs, virtio/gpu.rs",
         buttons: &[("Change the look", Try::Open(AppId::Settings)), ("Draw something", Try::Open(AppId::Paint))],
+    },
+    Chapter {
+        icon: "keyboard", title: "Handy keys",
+        idea: "Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes, Ctrl+Z takes back, Ctrl+S saves, Ctrl+F finds, Ctrl+A selects everything. They work in Files, Editor, Paint, the browser and the Terminal.",
+        here: "Ctrl+Tab goes to the next window and Ctrl+W closes one. The right mouse button shows a menu nearly everywhere. Drag a window to the edge of the screen to give it half of the space. F12 goes to the text mode.",
+        code: "keyboard.rs, clipboard.rs",
+        buttons: &[("All commands", Try::Command("help")), ("Open Files", Try::Open(AppId::Files))],
     },
 ];
 
@@ -114,7 +135,7 @@ impl App for Learn {
         ui.c.fill(Rect::new(0, 0, SIDE, ui.h), t.title);
         ui.c.fill(Rect::new(SIDE - 1, 0, 1, ui.h), t.border);
         for (i, ch) in CHAPTERS.iter().enumerate() {
-            let r = Rect::new(10, 12 + i as i32 * 38, SIDE - 20, 34);
+            let r = Rect::new(10, 12 + i as i32 * 36, SIDE - 20, 33);
             ui.row(r, i == self.page, i as u32);
             ui.c.icon(&format!("{}-16", ch.icon), r.x + 11, r.y + 9, if i == self.page { t.text } else { t.dim });
             ui.c.text(Font::Body, r.x + 36, r.y + 8, ch.title, t.text);

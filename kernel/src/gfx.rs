@@ -156,6 +156,11 @@ impl Font {
 
     fn glyph(self, ch: char) -> Glyph {
         let f = &FONTS[self as usize];
+        // Plain letters stand at the start of the table, in order.
+        if (' '..='~').contains(&ch) && self != Font::Clock {
+            let entry = f.table + (ch as usize - 32) * GLYPH_SIZE;
+            return Glyph { advance: u16_at(FONT_DATA, entry + 4) as i32, entry };
+        }
         let (mut lo, mut hi) = (0, f.count);
         let mut found = None;
         while lo < hi {
@@ -178,6 +183,11 @@ impl Font {
             None if ch != '?' && self != Font::Clock => self.glyph('?'),
             None => Glyph { advance: 0, entry: f.table },
         }
+    }
+
+    /// Width in 1/64 pixels. Adding these up gives no rounding errors.
+    pub fn advance(self, s: &str) -> i32 {
+        s.chars().map(|c| self.glyph(c).advance).sum()
     }
 
     /// Width of `s` in pixels.
@@ -495,6 +505,22 @@ impl<'a> Canvas<'a> {
         for yy in v.y..v.bottom() {
             let s = ((yy - by) * w + (v.x - bx)) as usize;
             self.row(yy, v.x, v.right()).copy_from_slice(&src[s..s + v.w as usize]);
+        }
+    }
+
+    /// Copy a picture, stretched or shrunk to fill `r`.
+    pub fn blit_scaled(&mut self, r: Rect, src: &[u32], w: i32, h: i32) {
+        if (r.w, r.h) == (w, h) {
+            return self.blit(r.x, r.y, src, w, h);
+        }
+        let v = self.visible(r);
+        let b = r.shift(self.ox, self.oy);
+        for yy in v.y..v.bottom() {
+            let line = ((yy - b.y) * h / r.h * w) as usize;
+            let line = &src[line..line + w as usize];
+            for (i, p) in self.row(yy, v.x, v.right()).iter_mut().enumerate() {
+                *p = line[((v.x + i as i32 - b.x) * w / r.w) as usize];
+            }
         }
     }
 

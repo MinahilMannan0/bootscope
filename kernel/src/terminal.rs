@@ -8,13 +8,13 @@ use crate::console::Color;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-const SCROLLBACK: usize = 600;
+const SCROLLBACK: usize = 2000;
 
 #[derive(Default)]
 pub struct Line {
     pub cells: Vec<(char, Ink)>,
     pub header: bool,
-    wrapped: bool, // continues the line above
+    pub wrapped: bool, // continues the line above
 }
 
 /// What the text means; the theme decides the actual colour.
@@ -32,6 +32,10 @@ pub struct Grid {
     pub lines: VecDeque<Line>,
     pub cols: usize,
     pub cursor: bool,
+    /// How many letters the cursor stands before the end of the text.
+    pub caret_back: usize,
+    /// Lines that were thrown away at the top (so a selection stays in place).
+    pub dropped: usize,
     /// Goes up with every change, so the window knows when to redraw.
     pub version: u64,
 }
@@ -40,10 +44,11 @@ impl Grid {
     pub fn new() -> Self {
         let mut lines = VecDeque::new();
         lines.push_back(Line::default());
-        Grid { lines, cols: 80, cursor: true, version: 0 }
+        Grid { lines, cols: 80, cursor: true, caret_back: 0, dropped: 0, version: 0 }
     }
 
     pub fn clear(&mut self) {
+        self.dropped += self.lines.len();
         self.lines.clear();
         self.new_line(false);
     }
@@ -51,6 +56,7 @@ impl Grid {
     fn new_line(&mut self, wrapped: bool) {
         if self.lines.len() >= SCROLLBACK {
             self.lines.pop_front();
+            self.dropped += 1;
         }
         self.lines.push_back(Line { wrapped, ..Line::default() });
         self.version += 1;
@@ -64,6 +70,7 @@ impl Grid {
     }
 
     pub fn write(&mut self, s: &str, color: Color) {
+        self.caret_back = 0;
         let ink = match color {
             Color::DIM => Ink::Dim,
             Color::ACCENT => Ink::Accent,
@@ -95,6 +102,7 @@ impl Grid {
     }
 
     pub fn backspace(&mut self) {
+        self.caret_back = 0;
         if self.last().cells.pop().is_none() && self.last().wrapped {
             self.lines.pop_back();
             self.last().cells.pop();

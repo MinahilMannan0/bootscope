@@ -22,7 +22,7 @@ flowchart LR
 
 BootScope does **not** implement firmware or bootloader functionality; it starts at `kernel_main`.
 
-### Kernel boot steps (as printed by v1.0, with a data disk)
+### Kernel boot steps (as printed by v2.0, with a data disk)
 
 1. Bootloader handoff successful
 2. Console initialized (framebuffer size)
@@ -35,11 +35,13 @@ BootScope does **not** implement firmware or bootloader functionality; it starts
 9. Kernel image measured (educational integrity demo)
 10. Data disk found
 11. File system loaded from disk (or the empty disk formatted)
-12. Cooperative scheduler started
-13. Preemptive threads ready
-14. Keyboard and PS/2 mouse ready
-15. Pointer ready (virtio-tablet)
-16. Command shell ready, then the desktop starts
+12. Memory on demand ready, with swap space on the disk
+13. Cooperative scheduler started
+14. Preemptive threads ready
+15. Keyboard and PS/2 mouse ready
+16. Pointer ready (virtio-tablet)
+17. Network card ready
+18. Command shell ready, then the desktop starts
 
 Each `[ OK ]` line is printed only after its step has actually succeeded. If the heap cannot be
 created, a `[FAIL]` line is shown and the CPU is halted.
@@ -86,9 +88,9 @@ flowchart TB
 | `statusbar.rs` | Boot progress bar; live status bar |
 | `interrupts.rs` | IDT, exception handlers, PIC set-up, PIT at 100 Hz, keyboard handler, scancode ring buffer, tick counter |
 | `keyboard.rs` | Scancode set 1 to characters; Shift state |
-| `shell.rs` | 64-character input buffer, parsing (`command args`), 10-entry history, commands |
-| `allocator.rs` | Heap from the largest usable RAM region (max 96 MiB) using `linked_list_allocator` |
-| `fs.rs` | File system with folders (max 128 entries, 24-character names, 32 KiB per file), saved to disk by `storage.rs` |
+| `shell.rs` | 400-character command line with editing and Tab completion, history of 100, commands (more in `shell_ext.rs` and `shell_tools.rs`) |
+| `allocator.rs` | Heap from the largest usable RAM region (max 256 MiB) using `linked_list_allocator` |
+| `fs.rs` | File system with folders (max 2,000 entries, 60-character names, 8 MiB per file), saved to disk by `storage.rs` |
 | `task.rs` | `Task` trait, round-robin `Scheduler`, `clock`, `cursor` and `primes` tasks |
 | `sysinfo.rs` | Values collected at boot (memory map, kernel address/size, display, boot time) |
 | `rtc.rs` | Reads date/time from CMOS ports `0x70`/`0x71` (BCD and 12/24-hour aware) |
@@ -104,10 +106,10 @@ flowchart TB
 | 3 | Breakpoint (`int3`) | Counts it and returns (`trap` command) |
 | 8 | Double fault | Panic screen |
 | 13 | General protection fault | In the kernel: panic screen. In a user program: only that program is stopped |
-| 14 | Page fault | In a user program: only that program is stopped. In the kernel: panic screen with faulting address (`crash yes` command) |
+| 14 | Page fault | In a user program: the pager brings the page if the program has a right to it, otherwise only that program is stopped. In the kernel: panic screen with faulting address (`crash yes` command) |
 | 32 | IRQ 0, PIT timer, 100 Hz | Increments the tick counter and switches threads |
 | 33 | IRQ 1, keyboard | Reads scancode from port `0x60`, pushes it into the ring buffer |
-| 37, 41, 42, 43 | PCI devices (virtio pointer) | Notes that the pointer has news |
+| 37, 41, 42, 43 | PCI devices (virtio pointer and network card) | Notes that a device has news |
 | 44 | IRQ 12, PS/2 mouse | Collects 3-byte packets |
 | 128 (`0x80`) | System call from a user program | Does what the program asked, or refuses |
 | 129 (`0x81`) | A thread gives up its turn | Switches threads |
@@ -142,7 +144,7 @@ Sleeping with `hlt` means the CPU is idle when nothing happens; it wakes on the 
 - The bootloader's **memory map** lists physical regions as Usable, Bootloader (kernel, page tables,
   boot info) or Reserved (firmware). `mem` prints it.
 - All physical memory is mapped at a virtual offset chosen by the bootloader.
-- The **heap** takes up to 96 MiB of the largest usable region. `mem`, `info` and the status bar show
+- The **heap** takes up to 256 MiB of the largest usable region. `mem`, `info` and the status bar show
   real allocated/free values from the allocator.
 - Memory outside the heap is handed out in 4 KiB frames by `memory.rs` (see section 8).
 
@@ -155,7 +157,7 @@ Sleeping with `hlt` means the CPU is idle when nothing happens; it wakes on the 
 | Framebuffer + bitmap font instead of VGA text mode | The bootloader provides a framebuffer; VGA text mode is not available in this set-up |
 | Two schedulers | `task.rs` (cooperative, v0.3) and `thread.rs` (preemptive, v0.5) show both kinds side by side |
 | Files kept in RAM and saved to disk after each change | Simple and fast to read; the disk copy survives a restart |
-| Fixed limits (64-char input, 128 files, 64-entry key queue) | Prevent overflow; behaviour is predictable |
+| Fixed limits (400-char input, 2,000 files, 64-entry key queue) | Prevent overflow; behaviour is predictable |
 | `unsafe` only in small, commented functions | Port I/O, raw memory reads, heap init, `hlt`; everything else is safe Rust |
 
 ## 7. Safety and `unsafe`
@@ -165,7 +167,7 @@ initialization, page tables, switching threads, starting user programs, memory s
 devices, reading the kernel image, the panic screen, and the deliberate fault in `crash yes`. Most have a `SAFETY:` comment explaining why it is
 acceptable.
 
-## 8. Subsystems added in v0.5 and v1.0
+## 8. Subsystems added since v0.5
 
 ### Paging (memory.rs)
 The bootloader maps all physical memory at a fixed offset, so every page table is reachable by
@@ -195,8 +197,33 @@ kills only that process; its frames and page tables are freed by `reap` from the
 
 ### Storage (ata.rs, fs.rs, storage.rs)
 `cargo run` attaches `target/bootscope-disk.img` as the primary-bus slave. The ATA driver uses PIO
-(28-bit LBA, polling). The file system keeps entries by full path; after every change it is written
-to disk in the BSFS format (header sector with magic, counts and an FNV-1a checksum, then entries).
+(28-bit LBA, polling). The file system keeps entries by full path; after every change it is saved
+to disk in the BSFS format, version 2:
+
+- Sectors 0 and 1 are two copies of a "start here" block with a number that goes up. The higher valid one counts.
+- A save writes changed files and a new table into *free* sectors, and only then the older of the two blocks.
+  If the power fails before that last sector, the complete old state is still there (`test_features.py` checks this).
+- Checksums find damage. Disks of BootScope 1.0 are still read and are converted at the first save.
+- The last 8 MiB of the disk are the swap area.
+
+### Memory on demand and swap (pager.rs)
+System call 5 (`reserve`) only notes that a range of addresses belongs to the program. The first touch of a
+page causes a page fault; the kernel maps a zeroed frame and the instruction runs again. All programs
+together may keep a limited number of pages in RAM (2 MiB, adjustable in the Memory app). Above that, the
+clock algorithm looks for a page whose ACCESSED bit stayed clear, writes it to a swap slot and stores the
+slot number in the page-table entry (with PRESENT off). The next touch brings it back. Each step runs with
+interrupts off; if the disk is in the middle of a save, the program sleeps and tries again.
+
+### Internet (virtio/net.rs, net/)
+The driver exchanges Ethernet frames with QEMU's `virtio-net` card through two virtqueues. A kernel thread
+runs the protocols (`smoltcp`: ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS). Three "web" threads take jobs from a
+queue (`net::start`), so the desktop never waits for a server. `http.rs` speaks HTTP/1.1 (redirects, gzip,
+chunks) and wraps it in TLS (`rustls`) for `https:`. Certificates are checked against the Mozilla root list,
+the site's name and the clock; a wrong one gives "NOT SAFE". Random numbers come from `virtio-rng`.
+
+### Browser (html.rs, desktop/page.rs, desktop/apps/internet.rs)
+`html.rs` turns HTML into a tree and tolerates broken pages. `page.rs` lays the tree out into lines, tables,
+pictures and form fields and draws them. There is no JavaScript, and CSS is ignored.
 
 ### Graphics card (virtio/, pci.rs, display.rs)
 QEMU's `virtio-gpu` is found on the PCI bus. Requests go through a queue in RAM (a "virtqueue"):
@@ -213,11 +240,11 @@ collects *damage* (changed rectangles) and paints only those, back to front: wal
 shadows, top bar, dock, launcher, messages. Areas hidden behind a window are cut out first (`split`). When nothing
 changes, the CPU sleeps in `hlt`. `gfx.rs` draws anti-aliased shapes and text; fonts and icons are
 turned into pixels beforehand by `tools/assets/build_assets.py`. Apps implement the `App` trait.
+Menus and dialogs are in `overlay.rs`, the shared clipboard in `clipboard.rs`, saved settings in `prefs.rs`.
 The Terminal gives the shell a `Console` that stores letters in a grid (`terminal.rs`).
 
 Measured in QEMU without hardware acceleration, 1280 x 720: v0.5 needed 144 ms for every frame.
-v1.0 needs about 6 ms to move a 720 x 520 window (10 ms with all ten apps open) and about 10 ms to
-repaint the whole screen. `tools/test_features.py` measures this on every push.
+v1.0 and v2.0 need 3 to 6 ms to move a window and about 10 ms to repaint the whole screen. `tools/test_features.py` measures this on every push.
 Moving the pointer needs no drawing at all.
 
 ### Activity (activity.rs)

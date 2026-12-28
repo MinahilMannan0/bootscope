@@ -7,7 +7,10 @@
 //! A scancode is a number for a physical key, not a letter. Pressing a key
 //! sends one code; releasing it sends the same code + 0x80.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 /// A key press the shell cares about.
+#[derive(Clone, Copy, PartialEq)]
 pub enum Key {
     Char(char),
     Enter,
@@ -27,7 +30,21 @@ pub enum Key {
     Ctrl(char),
     /// The Windows / Command key.
     Super,
+    F2,
+    F5,
     F12,
+    PrintScreen,
+}
+
+static SHIFT: AtomicBool = AtomicBool::new(false);
+static CTRL: AtomicBool = AtomicBool::new(false);
+
+/// Is Shift held right now? (To select text or several files.)
+pub fn shift_held() -> bool {
+    SHIFT.load(Ordering::Relaxed)
+}
+pub fn ctrl_held() -> bool {
+    CTRL.load(Ordering::Relaxed)
 }
 
 pub struct Keyboard {
@@ -45,6 +62,13 @@ impl Keyboard {
     /// Turn a scancode into a Key. Returns None for keys we ignore
     /// (key releases, Alt, most F-keys, ...).
     pub fn handle_scancode(&mut self, scancode: u8) -> Option<Key> {
+        let key = self.decode(scancode);
+        SHIFT.store(self.shift, Ordering::Relaxed);
+        CTRL.store(self.ctrl, Ordering::Relaxed);
+        key
+    }
+
+    fn decode(&mut self, scancode: u8) -> Option<Key> {
         // Arrow keys send two bytes: 0xE0, then the key code.
         if scancode == 0xE0 {
             self.extended = true;
@@ -62,6 +86,7 @@ impl Keyboard {
                 0x51 => Some(Key::PageDown),
                 0x53 => Some(Key::Delete),
                 0x5B | 0x5C => Some(Key::Super),
+                0x37 => Some(Key::PrintScreen),
                 0x1C => Some(Key::Enter), // on the number pad
                 0x35 => Some(Key::Char('/')),
                 0x1D => {
@@ -97,6 +122,8 @@ impl Keyboard {
                 return None;
             }
             0x0F => return Some(if self.ctrl { Key::Ctrl('\t') } else { Key::Tab }),
+            0x3C => return Some(Key::F2),
+            0x3F => return Some(Key::F5),
             0x58 => return Some(Key::F12),
             0x1C => return Some(Key::Enter),
             0x01 => return Some(Key::Escape),

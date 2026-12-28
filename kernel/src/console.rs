@@ -46,6 +46,7 @@ pub struct Console<'a> {
     y: usize,
     fg: Color,
     cursor_visible: bool,
+    caret_back: usize, // letters between the cursor and the end of the text
     /// Boot messages go to the serial port only while the splash screen shows.
     pub muted: bool,
     /// Set for the desktop's Terminal: text goes into a grid, not into pixels.
@@ -54,7 +55,7 @@ pub struct Console<'a> {
 
 impl<'a> Console<'a> {
     pub fn new(buffer: &'a mut [u8], info: FrameBufferInfo) -> Self {
-        Console { buffer, info, x: MARGIN, y: TEXT_TOP, fg: Color::TEXT, cursor_visible: false, muted: false, grid: None }
+        Console { buffer, info, x: MARGIN, y: TEXT_TOP, fg: Color::TEXT, cursor_visible: false, caret_back: 0, muted: false, grid: None }
     }
 
     /// A console without a screen, for the Terminal window.
@@ -165,13 +166,25 @@ impl<'a> Console<'a> {
         }
         if visible != self.cursor_visible {
             let color = if visible { Color::ACCENT } else { Color::BACKGROUND };
-            self.fill_rect(self.x, self.y + CHAR_HEIGHT - 2, CHAR_WIDTH, 3, color);
+            let x = self.x.saturating_sub(self.caret_back * CHAR_WIDTH).max(MARGIN);
+            self.fill_rect(x, self.y + CHAR_HEIGHT - 2, CHAR_WIDTH, 3, color);
             self.cursor_visible = visible;
+        }
+    }
+
+    /// Show the cursor `back` letters before the end of the text.
+    pub fn set_caret(&mut self, back: usize) {
+        self.hide_cursor();
+        self.caret_back = back;
+        if let Some(grid) = &mut self.grid {
+            grid.caret_back = back;
+            grid.version += 1;
         }
     }
 
     fn hide_cursor(&mut self) {
         self.set_cursor(false);
+        self.caret_back = 0;
     }
 
     fn newline(&mut self) {

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BootScope - a teaching operating system in Rust</title>
-<meta name="description" content="BootScope is a small x86_64 operating system written in Rust: paging, preemptive threads, user mode, a disk file system, a windowed desktop, a browser dashboard and an AI copilot.">
+<meta name="description" content="BootScope is a small x86_64 operating system written in Rust: paging, preemptive threads, user mode, swap, a disk file system, internet access, a web browser, a windowed desktop, a browser dashboard and an AI copilot.">
 <style>
   :root { --bg:#0b1119; --panel:#141d2a; --line:#243146; --text:#dce0e6; --dim:#94a0b2; --accent:#50c8e6; --ok:#5ad278; --warn:#ebbe50; }
   * { box-sizing: border-box; }
@@ -63,7 +63,7 @@
       <h1>An operating system you can <span>see inside</span>.</h1>
       <p class="lead">BootScope is a small x86_64 operating system written in Rust for an Operating Systems course.
       It boots on its own, manages memory with page tables, switches threads with the timer, runs programs
-      in ring 3, saves files to disk, draws a windowed desktop, and explains itself with an AI copilot.</p>
+      in ring 3, saves files to disk, connects to the internet, draws a windowed desktop with a web browser, and explains itself with an AI copilot.</p>
       <div class="cta">
         <a class="btn primary" href="#run">Run it in QEMU</a>
         <a class="btn" href="https://github.com/MinahilMannan0/bootscope">Source code</a>
@@ -80,8 +80,11 @@
       <div class="card"><h3>Preemptive threads</h3><p>The timer interrupt saves every register and switches threads every 10 ms. <code>thread start hog</code> spins forever and the shell stays responsive.</p></div>
       <div class="card"><h3>User mode</h3><p>Ring-3 processes with their own address space and <code>int 0x80</code> system calls. A program that touches kernel memory is killed, not the kernel.</p></div>
       <div class="card"><h3>Disk and files</h3><p>An ATA driver and a file system with folders (<code>mkdir</code>, <code>cd</code>, <code>tree</code>) saved to a disk image, so files survive a reboot.</p></div>
-      <div class="card"><h3>Desktop</h3><p>A graphics card driver with a hardware pointer, smooth windows, a dock, a launcher, light and dark mode, and ten apps.</p></div>
+      <div class="card"><h3>Desktop</h3><p>A graphics card driver with a hardware pointer, smooth windows, a dock, a launcher, light and dark mode, right-click menus, a clipboard, and twelve apps.</p></div>
       <div class="card"><h3>AI copilot</h3><p>Type <code>ask how does paging work?</code>. Claude runs shell commands and reads the kernel source to answer.</p></div>
+      <div class="card"><h3>Internet</h3><p>A network card driver, TCP/IP, HTTPS with certificate checks, and a web browser with tabs, forms and pictures. Try <code>ping</code> or <code>fetch</code>.</p></div>
+      <div class="card"><h3>Memory on demand</h3><p>Programs get pages when they touch them. When RAM is short, unused pages move to the disk. <code>run hungry</code> shows it.</p></div>
+      <div class="card"><h3>Safe saves</h3><p>A save never overwrites the last good state, so files survive a power failure in the middle of it.</p></div>
       <div class="card"><h3>Exceptions</h3><p>IDT, PIC, keyboard and mouse IRQs, and a double-fault handler on its own stack: <code>crash stack</code> shows a clean panic screen.</p></div>
       <div class="card"><h3>Browser dashboard</h3><p>Control the running OS from a web page: live screen, keyboard and mouse, serial log, demo buttons and copilot chat.</p></div>
       <div class="card"><h3>Tested on every push</h3><p>GitHub Actions boots BootScope in QEMU and runs automated feature tests that use the shell, the desktop and the disk.</p></div>
@@ -95,6 +98,20 @@
         <p>The Activity app shows which thread has the CPU, and lists every program start, system call and blocked access in plain language.</p>
       </div>
       <img class="shot" src="screenshots/activity.png" alt="The Activity app with a timeline of threads and a list of events">
+    </div>
+    <div class="feature flip">
+      <div class="text">
+        <h3>See every page of memory</h3>
+        <p>Each square is 4 KB of a running program. Orange pages are in RAM, pink ones were moved to the disk because nobody used them lately.</p>
+      </div>
+      <img class="shot" src="screenshots/memory.png" alt="The Memory app with the pages of a program">
+    </div>
+    <div class="feature">
+      <div class="text">
+        <h3>A browser inside the kernel's desktop</h3>
+        <p>Own HTML parser, own page layout, own network card driver. A website with a wrong certificate is refused.</p>
+      </div>
+      <img class="shot" src="screenshots/internet.png" alt="The Internet app showing a web page">
     </div>
     <div class="feature flip">
       <div class="text">
@@ -128,7 +145,7 @@
     <div class="feature flip">
       <div class="text">
         <h3>Booting</h3>
-        <p>Sixteen boot steps, from the bootloader handoff to the desktop, each shown on the splash screen.</p>
+        <p>Eighteen boot steps, from the bootloader handoff to the desktop, each shown on the splash screen.</p>
       </div>
       <img class="shot" src="screenshots/boot.png" alt="BootScope splash screen">
     </div>
@@ -140,11 +157,12 @@
     <div class="layers">
       <div class="layer host"><b>Copilot / Dashboard</b><span>tools/copilot.py, tools/dashboard.py - Claude API, web UI</span></div>
       <div class="layer host"><b>Host link</b><span>COM1 serial: @ask, @answer, @run, @mouse (hostlink.rs)</span></div>
-      <div class="layer"><b>Desktop</b><span>desktop/, gfx.rs - windows, damage tracking, ten apps</span></div>
-      <div class="layer"><b>Shell</b><span>shell.rs, shell_ext.rs - 40+ commands</span></div>
+      <div class="layer"><b>Desktop</b><span>desktop/, gfx.rs - windows, damage tracking, twelve apps</span></div>
+      <div class="layer"><b>Shell</b><span>shell.rs, shell_ext.rs, shell_tools.rs - 55+ commands</span></div>
       <div class="layer"><b>User processes</b><span>process.rs - ring 3, own page tables, int 0x80 system calls</span></div>
       <div class="layer"><b>Threads</b><span>thread.rs - timer-driven context switches, sleep, kill</span></div>
-      <div class="layer"><b>Memory</b><span>memory.rs, allocator.rs - frames, page tables, 96 MiB heap</span></div>
+      <div class="layer"><b>Memory</b><span>memory.rs, pager.rs, allocator.rs - frames, page tables, demand paging, swap, heap</span></div>
+      <div class="layer"><b>Internet</b><span>virtio/net.rs, net/, html.rs - network card, TCP/IP, HTTPS, web pages</span></div>
       <div class="layer"><b>Storage</b><span>ata.rs, fs.rs, storage.rs - ATA PIO, folders, BSFS on disk</span></div>
       <div class="layer"><b>CPU and devices</b><span>gdt.rs, interrupts.rs - GDT/TSS, IDT, timer, keyboard, PCI, virtio graphics and pointer, serial, clock</span></div>
       <div class="layer"><b>Boot</b><span>bootloader 0.11 (BIOS) - long mode, framebuffer, memory map</span></div>

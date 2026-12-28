@@ -10,9 +10,10 @@ Press F12 first for the tests that need the full-screen shell.
 kernel prints `BOOTSCOPE READY` on the serial port, and fails on a panic or after 120 seconds.
 GitHub Actions runs it on every push (`.github/workflows/boot-test.yml`).
 
-**Automatic feature tests:** `python3 tools/test_features.py` boots four virtual
-machines and makes 26 checks from the outside, by typing, clicking and reading the serial port:
-paging demo, kernel threads and preemption, ring-3 programs and their faults, folders, files surviving
+**Automatic feature tests:** `python3 tools/test_features.py` boots several virtual
+machines and makes 46 checks from the outside, by typing, clicking and reading the serial port:
+paging demo, swap and memory limits, the internet (against a small web server in the test, including two
+wrong certificates), a disk of version 1.0, a save cut off by a power failure, kernel threads and preemption, ring-3 programs and their faults, folders, files surviving
 a reboot, the desktop (speed, saving from the Editor, all apps at once), old hardware without virtio, and 1,500 random clicks and keys. CI runs it after the boot test.
 
 **Why not Vitest, Jest or `cargo test`?** Vitest and Jest test JavaScript, and the kernel is Rust. Rust's
@@ -39,12 +40,12 @@ the tests start the real system in QEMU and use it from the outside, like a pers
 | K4 | Backspace on empty line | Prompt is not erased | ☐ |
 | K5 | Enter on empty line | New prompt, no error | ☐ |
 | K7 | Type `echo a`, `echo b`, then press Up, Up, Down | Prompt shows `echo a`, then `echo b` | ☐ |
-| K6 | Hold a key (more than 64 characters) | Input stops at 64 characters, no crash | ☐ |
+| K6 | Hold a key (more than 400 characters) | Input stops at 400 characters, no crash | ☐ |
 | K7 | `abcxyz` | Red "Unknown command" message, new prompt | ☐ |
-| K8 | `help` | 7 groups of commands with headings | ☐ |
-| K9 | `about`, `version` | Name, version 1.0.0, description | ☐ |
+| K8 | `help` | Groups of commands with headings | ☐ |
+| K9 | `about`, `version` | Name, version 2.0.0, description | ☐ |
 | K10 | `echo hello world` | `hello world` | ☐ |
-| K11 | `history` | Numbered list of recent commands (max 10) | ☐ |
+| K11 | `history` | Numbered list of recent commands (max 100) | ☐ |
 | K12 | `clear` | Text area cleared, status bar stays | ☐ |
 
 ## System information
@@ -61,7 +62,7 @@ the tests start the real system in QEMU and use it from the outside, like a pers
 
 | # | Input | Expected result | Result |
 |---|---|---|---|
-| F1 | `ls` | `docs/` and `readme.txt` listed | ☐ |
+| F1 | `ls` | `docs/`, `Documents/`, `Pictures/` and `readme.txt` listed | ☐ |
 | F2 | `write notes.txt Hello` then `cat notes.txt` | `Hello` | ☐ |
 | F3 | `append notes.txt World` then `cat notes.txt` | Two lines | ☐ |
 | F4 | `touch empty.txt` then `ls` | `empty.txt` with 0 bytes | ☐ |
@@ -113,9 +114,9 @@ the tests start the real system in QEMU and use it from the outside, like a pers
 | Issue | Status |
 |---|---|
 | Boot animation was very slow with a busy-wait pause | Fixed in v0.4: pause uses timer ticks |
-| Backspace cannot move back across a wrapped line | Known limitation (input is limited to 64 characters) |
+| Backspace could not move back across a wrapped line | Fixed in v2.0 |
 
-## v0.5 and v1.0 features
+## Features since v0.5
 
 | # | Test | Expected result | Result |
 |---|---|---|---|
@@ -132,7 +133,16 @@ the tests start the real system in QEMU and use it from the outside, like a pers
 | G3 | Paint: pick a colour and draw | Lines follow the mouse | ☐ |
 | G4 | F12, then `desktop` | Text shell and back | ☐ |
 | G5 | Learn, Protection, Run 'evil' | Red message "Blocked by the kernel"; everything keeps working | ☐ |
-| G6 | Editor: type, Ctrl+S, restart from the menu | The file is still in Files | ☐ |
+| G6 | Editor: type, Ctrl+S, Enter, restart from the menu | The file is still in Files | ☐ |
 | G7 | Resize the QEMU window | The desktop fills the new size | ☐ |
+| N1 | Internet app: type `example.com`, press Enter | The page opens, with a lock in the address bar | ☐ |
+| N2 | Internet app: type `expired.badssl.com` | "NOT SAFE": the page is refused | ☐ |
+| N3 | `ping 1.1.1.1` in the Terminal | Answers with times, or "no answer" where the network blocks ping | ☐ |
+| M1 | Memory app, Programs and pages, "Use too much" | Squares turn orange, then pink (swap); the program says every number was right | ☐ |
+| M2 | Memory app, "Ask for 1 GB" and "Fill the stack" | Refused; stopped with a red message | ☐ |
+| E1 | Files: right-click a file, Copy; right-click a folder's space, Paste; F2 | Copied; renamed | ☐ |
+| E2 | Paint: draw, Ctrl+S, name it, Image, Use as wallpaper | Picture in `/Pictures` and on the desktop | ☐ |
+| E3 | Editor: Ctrl+F, replace all, Ctrl+Z | Replaced, and back with one undo | ☐ |
+| E4 | Calculator: `sin(30)+2^10` in Science | 1024.5 | ☐ |
 | A1 | `ask hello` with `tools/copilot.py --mock` running | Copilot answer printed; prompt returns | ☐ |
 | A2 | `ask hello` with no copilot running | After 90 s: "No answer. Start the copilot..." | ☐ |

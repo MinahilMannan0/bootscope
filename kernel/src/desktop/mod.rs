@@ -14,6 +14,8 @@
 //! bottom to top (each with its shadow), top bar, dock, launcher, messages.
 
 mod apps;
+mod overlay;
+mod page;
 mod ui;
 
 use crate::activity;
@@ -27,12 +29,13 @@ use crate::sysinfo::SystemInfo;
 use crate::task::Scheduler;
 use crate::virtio::gpu::Pointer;
 use crate::virtio::input;
-use crate::{interrupts, mouse, theme, thread, wallpaper};
+use crate::{fs, interrupts, mouse, prefs, theme, thread, wallpaper};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use overlay::{item, line, Dialog, Item, Outcome, Overlay};
 use ui::{Hit, Ui};
 
 const BAR: i32 = 32; // top bar
@@ -50,6 +53,11 @@ const HIT_CLOSE: u32 = u32::MAX;
 const HIT_MAX: u32 = u32::MAX - 1;
 const HIT_MIN: u32 = u32::MAX - 2;
 
+// Lines of the desktop's own menus. Apps use smaller numbers.
+const DESKTOP_MENU: u32 = 0xF000_0000;
+const WINDOW_MENU: u32 = 0xF100_0000;
+const DOCK_MENU: u32 = 0xF200_0000;
+
 // ---------------------------------------------------------------------------
 // Apps, as the desktop sees them
 // ---------------------------------------------------------------------------
@@ -62,7 +70,9 @@ pub enum AppId {
     Files,
     Editor,
     Paint,
+    Internet,
     Monitor,
+    Memory,
     Calculator,
     Snake,
     Settings,
@@ -80,17 +90,19 @@ const fn app(id: AppId, name: &'static str, icon: &'static str, size: (i32, i32)
     AppInfo { id, name, icon, size, min }
 }
 
-pub const APPS: [AppInfo; 10] = [
-    app(AppId::Learn, "Learn", "learn", (720, 520), (640, 420)),
+pub const APPS: [AppInfo; 12] = [
+    app(AppId::Learn, "Learn", "learn", (760, 560), (680, 540)),
     app(AppId::Activity, "Activity", "activity", (700, 520), (560, 420)),
     app(AppId::Terminal, "Terminal", "terminal", (760, 480), (420, 240)),
-    app(AppId::Files, "Files", "files", (720, 450), (560, 320)),
-    app(AppId::Editor, "Editor", "editor", (640, 460), (420, 260)),
-    app(AppId::Paint, "Paint", "paint", (720, 500), (560, 320)),
-    app(AppId::Monitor, "Monitor", "monitor", (680, 540), (600, 480)),
-    app(AppId::Calculator, "Calculator", "calc", (300, 420), (280, 400)),
-    app(AppId::Snake, "Snake", "snake", (520, 460), (520, 460)),
-    app(AppId::Settings, "Settings", "settings", (660, 500), (640, 460)),
+    app(AppId::Files, "Files", "files", (860, 500), (700, 360)),
+    app(AppId::Editor, "Editor", "editor", (700, 500), (520, 300)),
+    app(AppId::Paint, "Paint", "paint", (900, 580), (640, 480)),
+    app(AppId::Internet, "Internet", "internet", (900, 580), (520, 320)),
+    app(AppId::Monitor, "Monitor", "monitor", (720, 560), (640, 500)),
+    app(AppId::Memory, "Memory", "memory", (780, 580), (720, 550)),
+    app(AppId::Calculator, "Calculator", "calc", (390, 590), (360, 540)),
+    app(AppId::Snake, "Snake", "snake", (600, 560), (560, 540)),
+    app(AppId::Settings, "Settings", "settings", (720, 560), (700, 540)),
 ];
 
 pub fn app_info(id: AppId) -> &'static AppInfo {
@@ -104,6 +116,16 @@ pub enum Request {
     /// Type a command into the Terminal and run it.
     Command(String),
     Toast(&'static str, u32, String, String),
+    /// Show a menu at a place in the window (or at the pointer).
+    Menu(Vec<Item>, Option<(i32, i32)>),
+    Dialog(Dialog),
+    /// Open a file in the Editor, whatever kind it is.
+    EditText(String),
+    /// Show a folder in the Files app.
+    ShowFolder(String),
+    /// Open a web address in the browser.
+    Browse(String),
+    Screenshot,
     ThemeChanged,
     Wallpaper(usize),
     TextMode,
@@ -116,6 +138,8 @@ pub enum Request {
 pub struct Stats {
     pub cpu: Vec<u16>, // last 60 seconds, 0-1000
     pub heap: Vec<u16>,
+    pub net: Vec<u64>, // bytes per second, both directions
+    pub disk: Vec<u64>,
     pub switches_per_s: u64,
     pub syscalls_per_s: u64,
     pub interrupts_per_s: u64,
@@ -124,7 +148,7 @@ pub struct Stats {
     pub screen: (usize, usize),
     pub driver: &'static str,
     pub wallpaper: usize,
-    last: [u64; 5],
+    last: [u64; 7],
 }
 
 impl Stats {
@@ -138,14 +162,22 @@ impl Stats {
         let now = [
             ticks, activity::idle_ticks(), thread::CONTEXT_SWITCHES.load(Relaxed), crate::process::SYSCALLS.load(Relaxed),
             ticks + interrupts::keyboard_irqs() + input::IRQS.load(Relaxed),
+            crate::virtio::net::BYTES_IN.load(Relaxed) + crate::virtio::net::BYTES_OUT.load(Relaxed),
+            crate::ata::MOVED.load(Relaxed) * crate::ata::SECTOR_SIZE as u64,
         ];
-        let d: [u64; 5] = core::array::from_fn(|i| now[i] - self.last[i]);
+        let d: [u64; 7] = core::array::from_fn(|i| now[i] - self.last[i]);
         self.last = now;
         let elapsed = d[0].max(1);
         let per_second = |n: u64| n * interrupts::TIMER_HZ / elapsed;
         self.switches_per_s = per_second(d[2]);
         self.syscalls_per_s = per_second(d[3]);
         self.interrupts_per_s = per_second(d[4]);
+        for (list, v) in [(&mut self.net, per_second(d[5])), (&mut self.disk, per_second(d[6]))] {
+            if list.len() >= 60 {
+                list.remove(0);
+            }
+            list.push(v);
+        }
         let (used, _, total) = crate::allocator::stats();
         for (list, v) in [
             (&mut self.cpu, 1000 - (d[1] * 1000 / elapsed).min(1000)),
@@ -197,6 +229,16 @@ pub trait App {
     fn tick(&mut self, _now: u64, _sys: &mut Sys) -> bool {
         false
     }
+    /// The mouse button was released after a click or drag that began at `id`.
+    fn release(&mut self, _id: u32, _pos: (i32, i32), _sys: &mut Sys) -> bool {
+        false
+    }
+    /// The right button was pressed; most apps then ask for a menu.
+    fn context(&mut self, _id: Option<u32>, _pos: (i32, i32), _sys: &mut Sys) {}
+    /// The user chose a line of the menu that this app asked for.
+    fn menu(&mut self, _id: u32, _sys: &mut Sys) {}
+    /// The user answered the dialog with this tag.
+    fn answer(&mut self, _tag: u32, _value: String, _sys: &mut Sys) {}
     fn open_file(&mut self, _path: &str, _sys: &mut Sys) {}
 }
 
@@ -320,6 +362,7 @@ struct Desktop {
     parked: Vec<(AppId, Box<dyn App>)>, // closed apps keep their state
     launcher: Option<Launcher>,
     toasts: Vec<Toast>,
+    overlay: Option<Overlay>, // an open menu or dialog
     snap: Option<Rect>, // where a dragged window would land
     mouse: (i32, i32),
     buttons: u8,
@@ -344,6 +387,7 @@ impl Desktop {
             parked: Vec::new(),
             launcher: None,
             toasts: Vec::new(),
+            overlay: None,
             snap: None,
             mouse: (display.w as i32 / 2, display.h as i32 / 2),
             buttons: 0,
@@ -497,6 +541,14 @@ impl Desktop {
         self.after_focus_change();
     }
 
+    fn open_with(&mut self, id: AppId, path: &str, sys: &mut Sys) {
+        self.open(id, None);
+        if let Some(i) = self.find(id) {
+            self.windows[i].app.open_file(path, sys);
+            self.windows[i].dirty = true;
+        }
+    }
+
     fn after_focus_change(&mut self) {
         if let Some(i) = self.focused() {
             self.windows[i].dirty = true;
@@ -546,12 +598,12 @@ impl Desktop {
         Rect::new(self.screen.w - 36, 3, 30, BAR - 6)
     }
     fn launcher_area(&self) -> Rect {
-        let (w, h) = (620, 384);
+        let (w, h) = (664, 384);
         Rect::new((self.screen.w - w) / 2, ((self.screen.h - h) / 2 - 20).max(BAR + 4), w, h)
     }
     fn launcher_app(&self, i: usize) -> Rect {
         let a = self.launcher_area();
-        Rect::new(a.x + 20 + (i as i32 % 5) * 116, a.y + 76 + (i as i32 / 5) * 118, 116, 114)
+        Rect::new(a.x + 20 + (i as i32 % 6) * 104, a.y + 76 + (i as i32 / 6) * 118, 104, 114)
     }
     fn launcher_action(&self, i: usize) -> Rect {
         let a = self.launcher_area();
@@ -577,6 +629,9 @@ impl Desktop {
     }
 
     fn toast(&mut self, icon: &'static str, color: u32, title: String, body: String) {
+        if !prefs::on("toasts", true) {
+            return;
+        }
         if self.toasts.len() >= 3 {
             self.toasts.remove(0);
         }
@@ -631,14 +686,17 @@ impl Desktop {
             self.touch(pointer_area((x, y)));
         }
         self.mouse = (x, y);
+        let right = buttons & 2 != 0 && self.buttons & 2 == 0;
         let pressed = buttons & 1 != 0 && self.buttons & 1 == 0;
         let released = buttons & 1 == 0 && self.buttons & 1 != 0;
         self.buttons = buttons;
 
-        if pressed {
+        if right && self.buttons & 1 == 0 {
+            self.right_click(x, y, sys);
+        } else if pressed {
             self.press(x, y, sys);
         } else if released {
-            self.release();
+            self.release(sys);
         } else if moved && buttons & 1 != 0 {
             self.dragged(x, y, sys);
         }
@@ -649,6 +707,13 @@ impl Desktop {
 
     /// Highlight what is under the pointer.
     fn hover(&mut self, x: i32, y: i32) {
+        if let Some(o) = &mut self.overlay {
+            if o.hover(x, y) {
+                let r = o.area;
+                self.touch(r);
+            }
+            return;
+        }
         let spot = self.spot_at(x, y);
         if spot != self.spot {
             self.touch_spot(self.spot);
@@ -670,6 +735,9 @@ impl Desktop {
         if matches!(self.grab, Grab::Resize { .. }) {
             return Pointer::Resize;
         }
+        if let Some(o) = &self.overlay {
+            return if o.is_hot() { Pointer::Hand } else { Pointer::Arrow };
+        }
         if self.spot.is_some() {
             return Pointer::Hand;
         }
@@ -685,6 +753,13 @@ impl Desktop {
 
     fn press(&mut self, x: i32, y: i32, sys: &mut Sys) {
         self.grab = Grab::Ignore;
+        if self.overlay.is_some() {
+            let now = interrupts::ticks();
+            let double = now - self.last_click.0 < 40 && (y - self.last_click.3).abs() < 6;
+            self.last_click = (now, 0, x, y);
+            let outcome = self.overlay.as_mut().map_or(Outcome::Nothing, |o| o.press(x, y, double));
+            return self.settle(outcome, sys);
+        }
         let spot = self.spot_at(x, y);
         if self.launcher.is_some() {
             match spot {
@@ -810,7 +885,11 @@ impl Desktop {
         }
     }
 
-    fn release(&mut self) {
+    fn release(&mut self, sys: &mut Sys) {
+        if let (Grab::App(id), Some(w)) = (&self.grab, self.windows.last_mut()) {
+            let pos = (self.mouse.0 - w.area.x, self.mouse.1 - w.area.y - TITLE);
+            w.dirty |= w.app.release(*id, pos, sys);
+        }
         self.grab = Grab::None;
         if let Some(target) = self.snap.take() {
             self.touch(target);
@@ -822,7 +901,130 @@ impl Desktop {
         }
     }
 
+    // --- menus and dialogs ----------------------------------------------------
+
+    fn show_overlay(&mut self, overlay: Overlay) {
+        self.close_overlay();
+        self.touch(overlay.area.grow(SHADOW as i32 + 6));
+        self.overlay = Some(overlay);
+        self.touch_spot(self.spot);
+        self.spot = None;
+    }
+
+    fn close_overlay(&mut self) {
+        if let Some(o) = self.overlay.take() {
+            self.touch(o.area.grow(SHADOW as i32 + 6));
+        }
+    }
+
+    /// Act on what the user did in a menu or dialog.
+    fn settle(&mut self, outcome: Outcome, sys: &mut Sys) {
+        let Some(o) = &self.overlay else { return };
+        let (owner, area) = (o.owner, o.area);
+        if matches!(outcome, Outcome::Nothing) {
+            return self.touch(area);
+        }
+        self.close_overlay();
+        let window = owner.and_then(|id| self.find(id));
+        match (outcome, window) {
+            (Outcome::Menu(id), _) if id >= DESKTOP_MENU => self.desktop_menu(id, sys),
+            (Outcome::Menu(id), Some(i)) => {
+                self.windows[i].app.menu(id, sys);
+                self.windows[i].dirty = true;
+            }
+            (Outcome::Answer(tag, value), Some(i)) => {
+                self.windows[i].app.answer(tag, value, sys);
+                self.windows[i].dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn right_click(&mut self, x: i32, y: i32, sys: &mut Sys) {
+        self.close_overlay();
+        if self.launcher.is_some() {
+            return self.toggle_launcher();
+        }
+        if let Some(Spot::Dock(i)) = self.spot_at(x, y) {
+            let info = &APPS[i];
+            let open = self.find(info.id).is_some();
+            let id = DOCK_MENU + i as u32 * 2;
+            let items = vec![item("arrow-up-right-16", if open { "Show" } else { "Open" }, "", id, true), item("x-16", "Close", "", id + 1, open)];
+            return self.show_overlay(Overlay::menu(None, items, (x, y - 80), self.screen));
+        }
+        let Some(i) = self.window_at(x, y) else {
+            if y > BAR && self.spot_at(x, y).is_none() {
+                let items = vec![
+                    item("file-text-16", "New note", "", DESKTOP_MENU, true), item("folder-16", "Open Files", "", DESKTOP_MENU + 1, true),
+                    item("terminal-16", "Open Terminal", "", DESKTOP_MENU + 2, true), line(),
+                    item("image-16", "Next wallpaper", "", DESKTOP_MENU + 3, true),
+                    item("copy-16", "Save a screenshot", "PrtSc", DESKTOP_MENU + 4, true), line(),
+                    item("x-16", "Close all windows", "", DESKTOP_MENU + 5, !self.windows.is_empty()),
+                    item("sliders-horizontal-16", "Settings", "", DESKTOP_MENU + 6, true),
+                ];
+                self.show_overlay(Overlay::menu(None, items, (x, y), self.screen));
+            }
+            return;
+        };
+        self.raise(i);
+        let i = self.windows.len() - 1;
+        let w = &mut self.windows[i];
+        if y < w.area.y + TITLE {
+            let items = vec![
+                item("square-16", if w.restore.is_some() { "Normal size" } else { "Maximize" }, "", WINDOW_MENU, true),
+                item("arrow-left-16", "Left half", "", WINDOW_MENU + 1, true), item("arrow-right-16", "Right half", "", WINDOW_MENU + 2, true),
+                item("minus-16", "Minimize", "", WINDOW_MENU + 3, true), line(), item("x-16", "Close", "Ctrl+W", WINDOW_MENU + 4, true),
+            ];
+            return self.show_overlay(Overlay::menu(None, items, (x, y), self.screen));
+        }
+        let id = w.hit_at(x, y).map(|h| h.id);
+        w.app.context(id, (x - w.area.x, y - w.area.y - TITLE), sys);
+        w.dirty = true;
+    }
+
+    /// A line in one of the desktop's own menus.
+    fn desktop_menu(&mut self, id: u32, sys: &mut Sys) {
+        if id >= DOCK_MENU {
+            let app = APPS[((id - DOCK_MENU) / 2) as usize].id;
+            match self.find(app) {
+                Some(w) if (id - DOCK_MENU) % 2 == 1 => self.start_motion(w, Motion::Closing),
+                _ => self.open(app, None),
+            }
+        } else if id >= WINDOW_MENU {
+            let (Some(i), space) = (self.focused(), self.workspace()) else { return };
+            let half = Rect::new(0, space.y, space.w / 2, space.h);
+            let normal = self.windows[i].restore.unwrap_or(self.windows[i].area);
+            match id - WINDOW_MENU {
+                0 => self.toggle_maximize(i),
+                1 => self.place(i, half, Some(normal)),
+                2 => self.place(i, half.shift(space.w / 2, 0), Some(normal)),
+                3 => self.start_motion(i, Motion::Minimizing),
+                _ => self.start_motion(i, Motion::Closing),
+            }
+        } else {
+            match id - DESKTOP_MENU {
+                0 => {
+                    let path = sys.shell.fs().free_path("/Documents", "note.txt");
+                    if sys.shell.change_files(|fs| fs.create(&path)).is_ok() {
+                        sys.ask(Request::OpenFile(path));
+                    }
+                }
+                1 => self.open(AppId::Files, None),
+                2 => self.open(AppId::Terminal, None),
+                3 => sys.ask(Request::Wallpaper((self.stats.wallpaper + 1) % wallpaper::count())),
+                4 => sys.ask(Request::Screenshot),
+                5 => (0..self.windows.len()).for_each(|i| self.start_motion(i, Motion::Closing)),
+                _ => self.open(AppId::Settings, None),
+            }
+        }
+    }
+
     fn wheel(&mut self, steps: i32, sys: &mut Sys) {
+        if let Some(o) = &mut self.overlay {
+            o.wheel(steps);
+            let r = o.area;
+            return self.touch(r);
+        }
         if let Some(i) = self.window_at(self.mouse.0, self.mouse.1) {
             if self.windows[i].app.wheel(steps, sys) {
                 self.windows[i].dirty = true;
@@ -833,6 +1035,14 @@ impl Desktop {
     fn key(&mut self, key: Key, sys: &mut Sys) {
         match key {
             Key::F12 => return sys.ask(Request::TextMode),
+            Key::PrintScreen => return sys.ask(Request::Screenshot),
+            _ => {}
+        }
+        if let Some(o) = &mut self.overlay {
+            let outcome = o.key(&key);
+            return self.settle(outcome, sys);
+        }
+        match key {
             Key::Super | Key::Ctrl(' ') => return self.toggle_launcher(),
             Key::Ctrl('\t') => {
                 // Bring the window at the back to the front.
@@ -880,7 +1090,7 @@ impl Desktop {
         while i < self.windows.len() {
             if let Some((motion, since)) = self.windows[i].motion {
                 self.touch(self.windows[i].reach());
-                if now - since >= ANIMATION {
+                if now - since >= ANIMATION || !prefs::on("animations", true) {
                     self.windows[i].motion = None;
                     match motion {
                         Motion::Closing => {
@@ -911,7 +1121,7 @@ impl Desktop {
         self.stats.sample();
         self.touch(Rect::new(self.screen.w - 260, 0, 260, BAR));
         let minute = crate::rtc::now().minute;
-        if minute != self.last_minute {
+        if minute != self.last_minute || prefs::on("seconds", false) {
             self.last_minute = minute;
             self.touch(Rect::new(self.screen.w / 2 - 120, 0, 240, BAR));
         }
@@ -1013,6 +1223,12 @@ impl Desktop {
                 text.paragraph(Font::Small, r.x + 66, r.y + 31, r.w - 84, &toast.body, t.dim);
             }
         }
+        if let Some(o) = &self.overlay {
+            if c.is_visible(o.area.grow(40)) {
+                c.shadow(o.area, &self.shadow);
+                o.paint(&mut c);
+            }
+        }
         if self.soft_pointer {
             let (name, hx, hy) = self.pointer().icon_name();
             c.icon(name, self.mouse.0 - hx as i32, self.mouse.1 - hy as i32, 0);
@@ -1036,17 +1252,15 @@ impl Desktop {
             c.text(Font::Body, 138, y, app_info(self.windows[i].id).name, t.dim);
         }
         let now = crate::rtc::now();
-        const DAYS: [&str; 7] = ["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"];
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        // Zeller's formula: day of the week from the date.
-        let (mut m, mut year) = (now.month as u32, now.year as u32);
-        if m < 3 {
-            m += 12;
-            year -= 1;
+        let mut clock = format!("{} {} {}   ", now.weekday(), now.day, now.month_name());
+        let twelve = prefs::on("clock12", false);
+        clock += &if twelve { format!("{}:{:02}", (now.hour + 11) % 12 + 1, now.minute) } else { format!("{:02}:{:02}", now.hour, now.minute) };
+        if prefs::on("seconds", false) {
+            clock += &format!(":{:02}", now.second);
         }
-        let day = (now.day as u32 + 13 * (m + 1) / 5 + year + year / 4 - year / 100 + year / 400) % 7;
-        let clock = format!("{} {} {}   {:02}:{:02}", DAYS[day as usize], now.day,
-            MONTHS[(now.month as usize).clamp(1, 12) - 1], now.hour, now.minute);
+        if twelve {
+            clock += if now.hour < 12 { " AM" } else { " PM" };
+        }
         c.text_center(Font::Bold, bar, &clock, t.text);
 
         let r = self.theme_button();
@@ -1059,6 +1273,7 @@ impl Desktop {
         c.text(Font::Body, r.x - 56, y, &format!("{heap}%"), t.text);
         c.icon("cpu-16", r.x - 158, 8, t.dim);
         c.text(Font::Body, r.x - 136, y, &format!("{}%", self.stats.cpu_now() / 10), t.text);
+        c.icon(if crate::net::online() { "wifi-16" } else { "wifi-off-16" }, r.x - 190, 8, if crate::net::online() { t.text } else { t.dim });
     }
 
     fn paint_dock(&self, c: &mut Canvas) {
@@ -1138,27 +1353,33 @@ fn pointer_area((x, y): (i32, i32)) -> Rect {
 // Settings file
 // ---------------------------------------------------------------------------
 
-const SETTINGS: &str = "/settings.txt";
-
 fn load_settings(shell: &Shell) -> usize {
-    let mut paper = 0;
-    for line in shell.fs().read(SETTINGS).unwrap_or("").lines() {
-        if let Some((name, value)) = line.split_once('=') {
-            let n = value.trim().parse::<usize>().unwrap_or(0);
-            match name.trim() {
-                "dark" => theme::set_dark(n != 0),
-                "accent" => theme::set_accent(n),
-                "wallpaper" => paper = n % wallpaper::PALETTES.len(),
-                _ => {}
-            }
-        }
-    }
-    paper
+    prefs::load(shell.fs().read(prefs::FILE).unwrap_or(""));
+    theme::set_dark(prefs::on("dark", true));
+    theme::set_accent(prefs::get("accent", 0));
+    crate::net::enable(prefs::on("internet", true));
+    crate::pager::set_budget(prefs::get("program-pages", 512) as u64);
+    let own = shell.fs().get(wallpaper::FILE).and_then(|f| crate::picture::decode(&f.data).ok());
+    wallpaper::set_own(own);
+    prefs::get("wallpaper", 0) % wallpaper::count()
 }
 
-fn save_settings(shell: &mut Shell, paper: usize) {
-    let text = format!("dark={}\naccent={}\nwallpaper={}", theme::is_dark() as u8, theme::accent(), paper);
-    let _ = shell.change_files(|fs| fs.write(SETTINGS, &text, false));
+/// Remember the look; `prefs` writes it to disk within a second.
+fn save_settings(paper: usize) {
+    prefs::set("dark", theme::is_dark() as usize);
+    prefs::set("accent", theme::accent());
+    prefs::set("wallpaper", paper);
+}
+
+/// Save a picture of the screen. Returns the file's path.
+fn screenshot(shell: &mut Shell, display: &Display) -> Result<String, fs::FsError> {
+    let png = crate::picture::encode_png(display.w, display.h, &display.px);
+    let path = shell.fs().free_path("/Pictures", "screenshot.png");
+    shell.change_files(|fs| {
+        fs.ensure_home();
+        fs.write_bytes(&path, png)
+    })?;
+    Ok(path)
 }
 
 fn tsc() -> u64 {
@@ -1190,9 +1411,11 @@ pub fn run(console: &mut Console, shell: &mut Shell, scheduler: &mut Scheduler, 
     shell.prompt(&mut term);
 
     // First thing people see: the guide, and a live view of the kernel.
-    let wide = display.w >= 1240;
-    desk.open(AppId::Activity, wide.then_some((display.w as i32 - 716, BAR + 60)));
-    desk.open(AppId::Learn, wide.then_some((24, BAR + 22)));
+    if prefs::on("welcome", true) {
+        let wide = display.w >= 1240;
+        desk.open(AppId::Activity, wide.then_some((display.w as i32 - 716, BAR + 60)));
+        desk.open(AppId::Learn, wide.then_some((24, BAR + 22)));
+    }
     crate::serial_println!("\nDESKTOP STARTED {}x{} {}", display.w, display.h, display.driver());
 
     let mut requests: Vec<Request> = Vec::new();
@@ -1267,6 +1490,20 @@ pub fn run(console: &mut Console, shell: &mut Shell, scheduler: &mut Scheduler, 
                 w.dirty |= w.app.tick(now, &mut sys);
             }
         }
+        if let Some(what) = sys.shell.open_request.take() {
+            // The shell command `open`: a file, a web address or an app.
+            sys.ask(if what == "*screenshot" {
+                Request::Screenshot
+            } else if let Some(a) = APPS.iter().find(|a| a.name.eq_ignore_ascii_case(&what)) {
+                Request::Open(a.id)
+            } else if what.starts_with('/') {
+                Request::OpenFile(what)
+            } else if what.contains('.') {
+                Request::Browse(what)
+            } else {
+                Request::Toast("info-20", theme::ORANGE, String::from("Cannot open it"), format!("There is no file or app called {what}."))
+            });
+        }
         if core::mem::take(&mut sys.shell.textmode_request) {
             sys.ask(Request::TextMode);
         }
@@ -1278,14 +1515,48 @@ pub fn run(console: &mut Console, shell: &mut Shell, scheduler: &mut Scheduler, 
             match request {
                 Request::Open(id) => desk.open(id, None),
                 Request::OpenFile(path) => {
-                    desk.open(AppId::Editor, None);
-                    let stats = Stats::default();
-                    let mut sys = Sys { shell, scheduler, info, term: &mut term, stats: &stats, requests: &mut requests };
-                    if let Some(i) = desk.find(AppId::Editor) {
-                        desk.windows[i].app.open_file(&path, &mut sys);
-                        desk.windows[i].dirty = true;
+                    let app = match shell.fs().get(&path) {
+                        Some(f) if f.is_dir => AppId::Files,
+                        _ if fs::is_picture(&path) => AppId::Paint,
+                        Some(f) if matches!(fs::extension(&path).as_str(), "htm" | "html") && f.text().is_some() => AppId::Internet,
+                        Some(f) if f.text().is_none() => {
+                            desk.toast("info-20", theme::ORANGE, String::from("Cannot open this file"), String::from("No app here understands this kind of file."));
+                            continue;
+                        }
+                        _ => AppId::Editor,
+                    };
+                    let mut sys = Sys { shell, scheduler, info, term: &mut term, stats: &Stats::default(), requests: &mut requests };
+                    desk.open_with(app, &path, &mut sys);
+                }
+                Request::EditText(path) => {
+                    let mut sys = Sys { shell, scheduler, info, term: &mut term, stats: &Stats::default(), requests: &mut requests };
+                    desk.open_with(AppId::Editor, &path, &mut sys);
+                }
+                Request::ShowFolder(path) => {
+                    let mut sys = Sys { shell, scheduler, info, term: &mut term, stats: &Stats::default(), requests: &mut requests };
+                    desk.open_with(AppId::Files, &path, &mut sys);
+                }
+                Request::Browse(address) => {
+                    let mut sys = Sys { shell, scheduler, info, term: &mut term, stats: &Stats::default(), requests: &mut requests };
+                    desk.open_with(AppId::Internet, &address, &mut sys);
+                }
+                Request::Menu(items, at) => {
+                    if let Some(i) = desk.focused() {
+                        let a = desk.windows[i].area;
+                        let at = at.map_or(desk.mouse, |(x, y)| (a.x + x, a.y + TITLE + y));
+                        desk.show_overlay(Overlay::menu(Some(desk.windows[i].id), items, at, desk.screen));
                     }
                 }
+                Request::Dialog(dialog) => {
+                    if let Some(i) = desk.focused() {
+                        let a = desk.windows[i].area;
+                        desk.show_overlay(Overlay::dialog(Some(desk.windows[i].id), dialog, a, desk.screen));
+                    }
+                }
+                Request::Screenshot => match screenshot(shell, &display) {
+                    Ok(path) => desk.toast("image-20", theme::GREEN, String::from("Screenshot saved"), path),
+                    Err(e) => desk.toast("info-20", theme::ORANGE, String::from("No screenshot"), format!("{e}")),
+                },
                 Request::Command(command) => {
                     desk.open(AppId::Terminal, None);
                     let mut k = Kernel { console: &mut term, info, scheduler };
@@ -1293,13 +1564,13 @@ pub fn run(console: &mut Console, shell: &mut Shell, scheduler: &mut Scheduler, 
                 }
                 Request::Toast(icon, color, title, body) => desk.toast(icon, color, title, body),
                 Request::ThemeChanged => {
-                    save_settings(shell, desk.stats.wallpaper);
+                    save_settings(desk.stats.wallpaper);
                     desk.windows.iter_mut().for_each(|w| w.dirty = true);
                     desk.redraw_all();
                 }
                 Request::Wallpaper(paper) => {
                     desk.stats.wallpaper = paper;
-                    save_settings(shell, desk.stats.wallpaper);
+                    save_settings(desk.stats.wallpaper);
                     desk.resize(&display);
                 }
                 Request::TextMode => break 'desktop Exit::TextMode,
@@ -1310,6 +1581,9 @@ pub fn run(console: &mut Console, shell: &mut Shell, scheduler: &mut Scheduler, 
         if now - last_second >= interrupts::TIMER_HZ {
             last_second = now;
             desk.every_second();
+            if let Some(text) = prefs::take_changes() {
+                let _ = shell.change_files(|fs| fs.write(prefs::FILE, &text, false));
+            }
             if display.follow_window() {
                 desk.resize(&display);
             }
@@ -1358,6 +1632,9 @@ pub fn run(console: &mut Console, shell: &mut Shell, scheduler: &mut Scheduler, 
         }
     };
 
+    if let Some(text) = prefs::take_changes() {
+        let _ = shell.change_files(|fs| fs.write(prefs::FILE, &text, false));
+    }
     display.close();
     console.muted = false;
     console.clear_all();

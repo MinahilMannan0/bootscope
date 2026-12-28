@@ -246,12 +246,17 @@ extern "x86-interrupt" fn breakpoint_handler(_frame: InterruptStackFrame) {
 /// Page fault: code touched memory that is not mapped. Fatal for us.
 extern "x86-interrupt" fn page_fault_handler(frame: InterruptStackFrame, error: PageFaultErrorCode) {
     if error.contains(PageFaultErrorCode::USER_MODE) {
-        // A user program did something illegal: stop only that program.
-        crate::process::fault(if error.contains(PageFaultErrorCode::PROTECTION_VIOLATION) {
-            "page fault: protection violation (touched kernel memory)"
-        } else {
-            "page fault: address not mapped"
-        }, Cr2::read().map_or(0, |a| a.as_u64()));
+        let addr = Cr2::read().map_or(0, |a| a.as_u64());
+        if error.contains(PageFaultErrorCode::PROTECTION_VIOLATION) {
+            // The page exists, but not for this program: stop it.
+            crate::process::fault("page fault: protection violation (touched kernel memory)", addr);
+        }
+        // Perhaps it is memory that the program asked for but never touched,
+        // or a page that is on the disk. Then the pager brings it.
+        match crate::pager::page_in(crate::process::active_table(), addr) {
+            Ok(()) => return,
+            Err(why) => crate::process::fault(why, addr),
+        }
     }
     panic!("CPU EXCEPTION: PAGE FAULT\naccessed address: {:?}\nerror code: {:?}\n{:#?}",
         Cr2::read(), error, frame);

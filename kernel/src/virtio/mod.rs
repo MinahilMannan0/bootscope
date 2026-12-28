@@ -4,7 +4,8 @@
 //! access to it is slow. virtio devices skip the imitation: the kernel writes
 //! requests into a queue in ordinary RAM, rings a "doorbell" once, and QEMU
 //! reads them directly. Real operating systems use the same devices in the
-//! cloud. We drive two of them: a graphics card (gpu.rs) and a pointer (input.rs).
+//! cloud. We drive four of them: a graphics card (gpu.rs), a pointer (input.rs),
+//! a network card (net.rs) and a source of random numbers (rng.rs).
 //!
 //! A queue ("virtqueue") has three parts:
 //! * descriptors - address and length of each buffer,
@@ -13,6 +14,8 @@
 
 pub mod gpu;
 pub mod input;
+pub mod net;
+pub mod rng;
 
 use crate::pci;
 use alloc::alloc::{alloc_zeroed, Layout};
@@ -54,6 +57,8 @@ pub struct Transport {
 }
 
 // Offsets in the common configuration structure (virtio 1.2, section 4.1.4.3).
+const OFFERED_SELECT: usize = 0;
+const OFFERED: usize = 4;
 const FEATURE_SELECT: usize = 8;
 const FEATURE: usize = 12;
 const STATUS: usize = 20;
@@ -68,6 +73,11 @@ const QUEUE_USED: usize = 48;
 impl Transport {
     /// Find virtio device `id`, reset it and agree on features.
     pub fn open(id: u16, irq: bool) -> Option<Transport> {
+        Self::open_with(id, irq, 0)
+    }
+
+    /// The same, and switch on those of the features in `wanted` it has.
+    pub fn open_with(id: u16, irq: bool, wanted: u32) -> Option<Transport> {
         let dev = pci::find(0x1AF4, 0x1040 + id)?;
         dev.enable(irq);
         let (mut common, mut notify, mut isr, mut config) = (None, None, None, None);
@@ -99,8 +109,10 @@ impl Transport {
                 core::hint::spin_loop();
             }
             t.write::<u8>(STATUS, 1 | 2); // "I see you" and "I know how to drive you"
+            t.write::<u32>(OFFERED_SELECT, 0);
+            let offered = t.read::<u32>(OFFERED);
             t.write::<u32>(FEATURE_SELECT, 0);
-            t.write::<u32>(FEATURE, 0);
+            t.write::<u32>(FEATURE, offered & wanted);
             t.write::<u32>(FEATURE_SELECT, 1);
             t.write::<u32>(FEATURE, 1); // only VIRTIO_F_VERSION_1
             t.write::<u8>(STATUS, 1 | 2 | 8);

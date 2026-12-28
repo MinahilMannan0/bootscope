@@ -7,8 +7,8 @@ use std::time::Duration;
 const READY_MARKER: &str = "BOOTSCOPE READY";
 /// How long `--boot-test` waits for the marker before failing.
 const BOOT_TEST_TIMEOUT: Duration = Duration::from_secs(120);
-/// Size of the data disk image created on first run.
-const DISK_SIZE: u64 = 8 * 1024 * 1024;
+/// Size of the data disk image. An older, smaller one grows; its files stay.
+const DISK_SIZE: u64 = 64 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let bios_path = env!("BIOS_PATH");
@@ -26,6 +26,11 @@ fn main() -> ExitCode {
             // Devices made for virtual machines (kernel/src/virtio): a graphics card
             // with its own mouse pointer, and a pointer that knows its exact place.
             qemu.args(["-vga", "none", "-device", "virtio-vga,xres=1280,yres=720", "-device", "virtio-tablet-pci"]);
+            // Internet: a network card behind a small router inside QEMU, which passes
+            // our connections on to the real network. Nobody outside can reach us.
+            qemu.args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0,disable-legacy=on,romfile="]);
+            // Real random numbers from this computer, for secure websites.
+            qemu.args(["-device", "virtio-rng-pci,disable-legacy=on"]);
         }
         qemu.args(["-m", "512M", "-name", "BootScope"]);
         // Give the virtual clock chip your local time instead of UTC.
@@ -45,11 +50,13 @@ fn main() -> ExitCode {
     // `--no-disk` starts without it (files then live in RAM only).
     if !flag("--no-disk") {
         let disk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("bootscope-disk.img");
-        if !disk.exists() {
-            let file = std::fs::File::create(&disk).expect("could not create the data disk image");
+        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&disk).expect("could not open the data disk image");
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if size < DISK_SIZE {
             file.set_len(DISK_SIZE).expect("could not size the data disk image");
-            println!("Created data disk: {}", disk.display());
+            println!("{} data disk: {}", if size == 0 { "Created" } else { "Made more room on the" }, disk.display());
         }
+        drop(file);
         disk_args = vec!["-drive".to_string(), format!("format=raw,file={},if=ide,index=1", disk.display())];
         qemu.args(&disk_args);
     }

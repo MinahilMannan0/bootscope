@@ -12,6 +12,7 @@
 use crate::port::{read_port, write_port};
 use alloc::string::String;
 use core::arch::asm;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const DATA: u16 = 0x1F0;
 const SECTOR_COUNT: u16 = 0x1F2;
@@ -39,14 +40,40 @@ pub struct Disk {
     pub sectors: u64,
 }
 
+/// Set while a command runs. A thread may be interrupted in the middle of one;
+/// the pager checks this before it uses the disk.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Sectors read and written since the start.
+pub static MOVED: AtomicU64 = AtomicU64::new(0);
+
+pub fn busy() -> bool {
+    BUSY.load(Ordering::Acquire)
+}
+
+/// Run one disk command while nobody else can start another one.
+fn alone(f: impl FnOnce() -> Result<(), &'static str>) -> Result<(), &'static str> {
+    while BUSY.swap(true, Ordering::Acquire) {
+        crate::thread::sleep(1);
+    }
+    let result = f();
+    BUSY.store(false, Ordering::Release);
+    result
+}
+
 unsafe fn read_u16(port: u16) -> u16 {
     let value: u16;
     asm!("in ax, dx", out("ax") value, in("dx") port, options(nomem, nostack, preserves_flags));
     value
 }
 
-unsafe fn write_u16(port: u16, value: u16) {
-    asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags));
+/// Copy a whole sector with one instruction: `rep` repeats `insw`/`outsw`.
+unsafe fn read_sector(sector: &mut [u8]) {
+    asm!("rep insw", in("dx") DATA, inout("rdi") sector.as_mut_ptr() => _, inout("rcx") sector.len() / 2 => _, options(nostack, preserves_flags));
+}
+
+unsafe fn write_sector(sector: &[u8]) {
+    asm!("rep outsw", in("dx") DATA, inout("rsi") sector.as_ptr() => _, inout("rcx") sector.len() / 2 => _, options(nostack, preserves_flags, readonly));
 }
 
 /// Wait until the drive is not busy; Err on error or after a time limit.
@@ -115,6 +142,7 @@ pub fn detect() -> Option<Disk> {
 }
 
 fn command(lba: u64, count: u8, cmd: u8) -> Result<(), &'static str> {
+    MOVED.fetch_add(count as u64, Ordering::Relaxed);
     wait_ready(false)?;
     select(lba);
     // SAFETY: standard LBA28 command sequence on the primary bus.
@@ -130,31 +158,39 @@ fn command(lba: u64, count: u8, cmd: u8) -> Result<(), &'static str> {
 
 /// Read sectors starting at `lba` into `buf` (a multiple of 512 bytes, max 255 sectors).
 pub fn read(lba: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+    alone(|| read_quick(lba, buf))
+}
+
+/// The same for callers that know the disk is free (interrupts are off).
+pub fn read_quick(lba: u64, buf: &mut [u8]) -> Result<(), &'static str> {
     let count = buf.len() / SECTOR_SIZE;
     command(lba, count as u8, CMD_READ)?;
     for sector in buf.chunks_mut(SECTOR_SIZE) {
         wait_ready(true)?;
-        for pair in sector.chunks_mut(2) {
-            // SAFETY: DRQ set: the next word of the sector is in the data port.
-            let word = unsafe { read_u16(DATA) };
-            pair.copy_from_slice(&word.to_le_bytes());
-        }
+        // SAFETY: DRQ is set: the drive has a whole sector ready.
+        unsafe { read_sector(sector) };
     }
     Ok(())
 }
 
 /// Write `buf` (a multiple of 512 bytes, max 255 sectors) starting at `lba`.
 pub fn write(lba: u64, buf: &[u8]) -> Result<(), &'static str> {
+    alone(|| {
+        write_quick(lba, buf)?;
+        // SAFETY: flush the drive's write cache so data really reaches the disk.
+        unsafe { write_port(STATUS_COMMAND, CMD_FLUSH) };
+        wait_ready(false)
+    })
+}
+
+/// Without the flush: swapped pages need not survive a power cut.
+pub fn write_quick(lba: u64, buf: &[u8]) -> Result<(), &'static str> {
     let count = buf.len() / SECTOR_SIZE;
     command(lba, count as u8, CMD_WRITE)?;
     for sector in buf.chunks(SECTOR_SIZE) {
         wait_ready(true)?;
-        for pair in sector.chunks(2) {
-            // SAFETY: DRQ set: the drive expects the next word.
-            unsafe { write_u16(DATA, u16::from_le_bytes([pair[0], pair[1]])) };
-        }
+        // SAFETY: DRQ is set: the drive expects a whole sector.
+        unsafe { write_sector(sector) };
     }
-    // SAFETY: flush the drive's write cache so data really reaches the disk.
-    unsafe { write_port(STATUS_COMMAND, CMD_FLUSH) };
     wait_ready(false)
 }

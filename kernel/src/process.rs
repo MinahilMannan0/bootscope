@@ -21,9 +21,13 @@
 //! | 2   | sleep     | RDI = timer ticks (10 ms)  | 0                  |
 //! | 3   | getpid    | -                          | process id         |
 //! | 4   | uptime    | -                          | ticks since boot   |
+//! | 5   | reserve   | RDI = bytes                | address, or -1     |
+//!
+//! Memory from `reserve` is filled in on demand (see pager.rs).
 
 use crate::activity::{log, Kind};
 use crate::memory;
+use crate::pager;
 use crate::thread::{self, Context};
 use core::arch::naked_asm;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -140,6 +144,124 @@ core::arch::global_asm!(
     "  cli",
     "  hlt",
     "prog_priv_end:",
+    // grow: ask for 2 MB, then use one page after the other, slowly
+    ".global prog_grow", ".global prog_grow_end",
+    "prog_grow:",
+    "  mov eax, 5",
+    "  mov edi, 0x200000",
+    "  int 0x80",
+    "  mov r12, rax",             // the address we got
+    "  lea rdi, [rip + grow_msg]",
+    "  lea rsi, [rip + grow_msg_end]",
+    "  sub rsi, rdi",
+    "  mov eax, 1",
+    "  int 0x80",
+    "  mov r13d, 512",            // pages
+    "grow_loop:",
+    "  mov qword ptr [r12], r13", // first touch: page fault, the kernel helps
+    "  add r12, 4096",
+    "  mov eax, 2",
+    "  mov edi, 2",
+    "  int 0x80",
+    "  dec r13d",
+    "  jnz grow_loop",
+    "  mov eax, 2",
+    "  mov edi, 300",
+    "  int 0x80",
+    "  xor eax, eax",
+    "  xor edi, edi",
+    "  int 0x80",
+    "grow_msg: .ascii \"I asked for 2 MB and got it at once, but I use nothing yet. Watch my pages appear.\\n\"",
+    "grow_msg_end:",
+    "prog_grow_end:",
+
+    // hungry: fill 4 MB (more than its share of RAM), then check every number
+    ".global prog_hungry", ".global prog_hungry_end",
+    "prog_hungry:",
+    "  mov eax, 5",
+    "  mov edi, 0x400000",
+    "  int 0x80",
+    "  cmp rax, -1",
+    "  je hungry_bad",
+    "  mov r12, rax",
+    "  mov r14d, 3",              // three rounds
+    "hungry_round:",
+    "  xor r13d, r13d",
+    "hungry_fill:",
+    "  mov rax, r13",
+    "  imul rax, rax, 7919",
+    "  add rax, r14",
+    "  mov rbx, r13",
+    "  shl rbx, 12",
+    "  mov [r12 + rbx], rax",
+    "  mov [r12 + rbx + 4088], rax",
+    "  inc r13d",
+    "  test r13d, 7",
+    "  jnz hungry_next",
+    "  mov eax, 2",
+    "  mov edi, 1",
+    "  int 0x80",
+    "hungry_next:",
+    "  cmp r13d, 1024",
+    "  jne hungry_fill",
+    "  xor r13d, r13d",
+    "hungry_check:",
+    "  mov rax, r13",
+    "  imul rax, rax, 7919",
+    "  add rax, r14",
+    "  mov rbx, r13",
+    "  shl rbx, 12",
+    "  cmp [r12 + rbx], rax",
+    "  jne hungry_bad",
+    "  cmp [r12 + rbx + 4088], rax",
+    "  jne hungry_bad",
+    "  inc r13d",
+    "  cmp r13d, 1024",
+    "  jne hungry_check",
+    "  dec r14d",
+    "  jnz hungry_round",
+    "  lea rdi, [rip + hungry_msg]",
+    "  lea rsi, [rip + hungry_msg_end]",
+    "  sub rsi, rdi",
+    "  mov eax, 1",
+    "  int 0x80",
+    "  xor eax, eax",
+    "  xor edi, edi",
+    "  int 0x80",
+    "hungry_bad:",
+    "  xor eax, eax",
+    "  mov edi, 1",
+    "  int 0x80",
+    "hungry_msg: .ascii \"I filled 4 MB three times and read it back. Every number was right, although part of it was on the disk.\\n\"",
+    "hungry_msg_end:",
+    "prog_hungry_end:",
+
+    // greedy: ask for 1 GB; the kernel says no and the program lives with it
+    ".global prog_greedy", ".global prog_greedy_end",
+    "prog_greedy:",
+    "  mov eax, 5",
+    "  mov edi, 0x40000000",
+    "  int 0x80",
+    "  cmp rax, -1",
+    "  jne greedy_end",
+    "  lea rdi, [rip + greedy_msg]",
+    "  lea rsi, [rip + greedy_msg_end]",
+    "  sub rsi, rdi",
+    "  mov eax, 1",
+    "  int 0x80",
+    "greedy_end:",
+    "  xor eax, eax",
+    "  xor edi, edi",
+    "  int 0x80",
+    "greedy_msg: .ascii \"I asked for 1 GB. The kernel said no, so I stop.\\n\"",
+    "greedy_msg_end:",
+    "prog_greedy_end:",
+
+    // overflow: a function that calls itself for ever, until the stack is full
+    ".global prog_overflow", ".global prog_overflow_end",
+    "prog_overflow:",
+    "  call prog_overflow",
+    "prog_overflow_end:",
     ".text",
 );
 
@@ -149,6 +271,10 @@ unsafe extern "C" {
     static prog_spin: u8; static prog_spin_end: u8;
     static prog_evil: u8; static prog_evil_end: u8;
     static prog_priv: u8; static prog_priv_end: u8;
+    static prog_grow: u8; static prog_grow_end: u8;
+    static prog_hungry: u8; static prog_hungry_end: u8;
+    static prog_greedy: u8; static prog_greedy_end: u8;
+    static prog_overflow: u8; static prog_overflow_end: u8;
 }
 
 pub struct Program {
@@ -176,6 +302,10 @@ pub const PROGRAMS: &[Program] = &[
     Program { name: "spin", about: "endless loop in ring 3; preempted, stop with 'thread kill'", code: code!(prog_spin, prog_spin_end) },
     Program { name: "evil", about: "tries to read kernel memory -> killed by the MMU", code: code!(prog_evil, prog_evil_end) },
     Program { name: "priv", about: "tries the privileged 'cli' instruction -> killed", code: code!(prog_priv, prog_priv_end) },
+    Program { name: "grow", about: "asks for 2 MB, then touches one page after the other", code: code!(prog_grow, prog_grow_end) },
+    Program { name: "hungry", about: "uses more memory than fits in its share of RAM (swap)", code: code!(prog_hungry, prog_hungry_end) },
+    Program { name: "greedy", about: "asks for 1 GB and is refused", code: code!(prog_greedy, prog_greedy_end) },
+    Program { name: "overflow", about: "calls itself for ever until its stack is full -> killed", code: code!(prog_overflow, prog_overflow_end) },
 ];
 
 // ---------------------------------------------------------------------------
@@ -245,14 +375,18 @@ pub fn spawn(program: &'static Program) -> Result<u32, &'static str> {
         rdi: &raw const KERNEL_SECRET as u64,
         ..Context::default()
     };
-    thread::spawn_with(program.name, ctx, Some(cr3), true).ok_or_else(|| {
+    pager::register(cr3, base);
+    let id = thread::spawn_with(program.name, ctx, Some(cr3), true).ok_or_else(|| {
         free_address_space(cr3);
         "too many threads"
-    })
+    })?;
+    pager::named(cr3, id);
+    Ok(id)
 }
 
 /// Free every frame of a process: user pages, their page tables and the L4.
 pub fn free_address_space(cr3: u64) {
+    pager::forget(cr3);
     let index = USER_L4_INDEX.load(Ordering::Relaxed) as usize;
     memory::with(|m| {
         let offset = m.phys_offset;
@@ -269,7 +403,10 @@ pub fn free_address_space(cr3: u64) {
                 for e2 in l2.iter().filter(|e| !e.is_unused()) {
                     let l1 = table(e2.addr().as_u64());
                     for e1 in l1.iter().filter(|e| !e.is_unused()) {
-                        free(m, e1.addr());
+                        // A page that is on the disk has no frame to give back.
+                        if !pager::release_entry(e1) {
+                            free(m, e1.addr());
+                        }
                     }
                     free(m, e2.addr());
                 }
@@ -331,10 +468,14 @@ pub fn take_fault(id: u32) -> Option<(&'static str, u64)> {
 /// Called by exception handlers when ring-3 code faults: kill that process.
 pub fn fault(reason: &'static str, addr: u64) -> ! {
     let id = thread::current_id();
+    let stack_end = user_base() + STACK_TOP_OFFSET - STACK_PAGES * memory::PAGE_SIZE;
+    let reason = if (stack_end - memory::PAGE_SIZE..stack_end).contains(&addr) { "stack overflow: its stack is full" } else { reason };
     log(Kind::Blocked, format_args!("Process {id} {} and was stopped. Nothing else was harmed.",
         if reason.contains("kernel memory") { "tried to read kernel memory" }
         else if reason.contains("privileged") { "used an instruction only the kernel may use" }
-        else { "used memory it does not own" }));
+        else if reason.starts_with("stack") { "filled its whole stack" }
+        else if reason.starts_with("page fault") { "used memory it does not own" }
+        else { "could not get more memory" }));
     {
         let mut faults = FAULTS.lock();
         if let Some(slot) = faults.iter_mut().find(|f| f.is_none()) {
@@ -368,6 +509,12 @@ extern "C" fn syscall_dispatch(rsp: u64) -> u64 {
             thread::exit(a1 as i64)
         }
         1 => {
+            // The text may lie in memory that must be fetched first.
+            let mut p = a1 & !0xFFF;
+            while user_range_ok(a1, a2) && p < a1 + a2 {
+                let _ = pager::page_in(active_table(), p);
+                p += memory::PAGE_SIZE;
+            }
             if user_range_ok(a1, a2) && memory::with(|m| {
                 // Check every page of the buffer is mapped for the user.
                 let mut p = a1 & !0xFFF;
@@ -397,9 +544,15 @@ extern "C" fn syscall_dispatch(rsp: u64) -> u64 {
         }
         3 => thread::current_id() as u64,
         4 => crate::interrupts::ticks(),
+        5 => pager::reserve(active_table(), a1).unwrap_or(u64::MAX),
         _ => u64::MAX,
     };
     rsp
+}
+
+/// The page table that the CPU uses right now.
+pub fn active_table() -> u64 {
+    Cr3::read().0.start_address().as_u64()
 }
 
 fn translate_user(m: &mut memory::Memory, addr: u64) -> bool {
