@@ -170,8 +170,8 @@ impl Shell {
         -> Result<R, crate::fs::FsError>
     {
         let result = change(&mut self.fs)?;
-        if crate::storage::present() {
-            let _ = crate::storage::save(&self.fs);
+        if crate::storage::present() && crate::storage::save(&mut self.fs).is_err() {
+            return Err(crate::fs::FsError::DiskFull);
         }
         Ok(result)
     }
@@ -435,12 +435,12 @@ impl Shell {
         console.set_color(Color::TEXT);
     }
 
-    fn cmd_disk(&self, console: &mut Console) {
+    fn cmd_disk(&mut self, console: &mut Console) {
         console.header("Data disk (ATA PIO, primary slave)");
         match crate::storage::info() {
             Some((model, bytes)) => {
                 let _ = writeln!(console, "  model: {model}\n  size:  {} MiB", bytes / (1024 * 1024));
-                match crate::storage::save(&self.fs) {
+                match crate::storage::save(&mut self.fs) {
                     Ok(n) => console_ok(console, format_args!(
                         "  File system saved: {} entries in {} bytes ({} sectors)", self.fs.files().len(), n, n / 512)),
                     Err(e) => error(console, format_args!("  save failed: {e}")),
@@ -454,9 +454,9 @@ impl Shell {
     }
 
     /// After a change, write the file system to disk (if there is one).
-    fn autosave(&self, console: &mut Console) {
+    fn autosave(&mut self, console: &mut Console) {
         if crate::storage::present() {
-            if let Err(e) = crate::storage::save(&self.fs) {
+            if let Err(e) = crate::storage::save(&mut self.fs) {
                 error(console, format_args!("warning: could not save to disk: {e}"));
             }
         }

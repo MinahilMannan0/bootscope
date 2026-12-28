@@ -498,6 +498,22 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Copy a picture, stretched or shrunk to fill `r`.
+    pub fn blit_scaled(&mut self, r: Rect, src: &[u32], w: i32, h: i32) {
+        if (r.w, r.h) == (w, h) {
+            return self.blit(r.x, r.y, src, w, h);
+        }
+        let v = self.visible(r);
+        let b = r.shift(self.ox, self.oy);
+        for yy in v.y..v.bottom() {
+            let line = ((yy - b.y) * h / r.h * w) as usize;
+            let line = &src[line..line + w as usize];
+            for (i, p) in self.row(yy, v.x, v.right()).iter_mut().enumerate() {
+                *p = line[((v.x + i as i32 - b.x) * w / r.w) as usize];
+            }
+        }
+    }
+
     /// Copy a window's picture: rounded corners and overall opacity.
     pub fn blit_window(&mut self, r: Rect, radius: i32, src: &[u32], a: u32) {
         let v = self.visible(r);

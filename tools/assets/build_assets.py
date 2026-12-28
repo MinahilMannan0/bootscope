@@ -9,6 +9,7 @@ if you want to change a font or an icon:
 
 <folder> must contain Inter.ttf, JBM.ttf (JetBrains Mono) and package/icons/
 (the unpacked `lucide-static` npm package). Needs Pillow, Node and Playwright.
+With --icons after the folder, only the icons are rebuilt.
 
 fonts.bin   for each font: 16-byte header, glyph table, 8-bit coverage pixels.
             Every glyph is stored 4 times, shifted by 0, 1/4, 1/2 and 3/4 pixel,
@@ -55,10 +56,16 @@ APPS = {
     "calc": ("#ffab5e", "#ee6a24", "calculator"),
     "snake": ("#a5dc4e", "#4c9f2a", "gamepad-2"),
     "settings": ("#a3adbf", "#5b6577", "settings"),
+    "internet": ("#5ee0e6", "#1b74d8", "globe"),
+    "memory": ("#b59bff", "#6b46d6", "memory-stick"),
 }
 GLYPHS = """folder file-text x minus square search power chevron-right chevron-left plus trash-2
 save play cpu memory-stick hard-drive clock zap shield-alert layers arrow-up monitor check info
-rotate-ccw layout-grid circle-stop eraser keyboard terminal mouse-pointer moon sun bell""".split()
+rotate-ccw layout-grid circle-stop eraser keyboard terminal mouse-pointer moon sun bell
+copy clipboard-paste scissors image download globe wifi wifi-off refresh-cw house star arrow-up-right arrow-left arrow-right
+undo-2 redo-2 paint-bucket pipette type spray-can circle triangle slash square-dashed zoom-in zoom-out
+flip-horizontal rotate-cw list folder-plus file-plus archive-restore sliders-horizontal pause network brush
+file ellipsis lock lock-open replace crop pencil folder-open database""".split()
 
 
 def lucide(name):
@@ -152,5 +159,6 @@ def build_icons():
     print("icons.bin", 4 + len(table) + len(pixels))
 
 
-build_fonts()
+if "--icons" not in sys.argv:
+    build_fonts()
 build_icons()

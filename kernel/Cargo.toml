@@ -1,6 +1,6 @@
 [package]
 name = "kernel"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
 
 [[bin]]
@@ -21,3 +21,21 @@ x86_64 = "0.15"
 pic8259 = "0.11"
 # Simple locks and lazy initialisation that work without an OS.
 spin = "0.9"
+# Pictures: inflate/deflate for PNG files and compressed web pages; JPEG photos.
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+zune-jpeg = { version = "0.5", default-features = false }
+zune-core = { version = "0.5", default-features = false }
+# sin, cos, log, ... for the Calculator (there is no C library here).
+libm = "0.2"
+# TCP/IP: turns network packets into connections. The driver below it
+# (virtio/net.rs) and the browser above it are our own.
+smoltcp = { version = "0.13", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-icmp", "socket-dhcpv4", "socket-dns"] }
+# HTTPS: the TLS protocol, its mathematics in pure Rust, and the list of
+# organisations that may vouch for a website (the same list Firefox uses).
+rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["tls12", "alloc"] }
+webpki-roots = "1"
+# Random numbers for HTTPS come from our own source (net/random.rs).
+getrandom = { version = "0.2", features = ["custom"] }
+# Not used directly: switches off SSE instructions, which a kernel must not use.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }

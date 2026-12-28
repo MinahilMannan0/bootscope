@@ -1,2 +1,13 @@
 [unstable]
 bindeps = true
+
+# The kernel does not save SSE registers when it switches threads, so the
+# cryptography libraries must use their plain integer versions.
+[target.x86_64-unknown-none]
+rustflags = [
+  "--cfg", "aes_force_soft",
+  "--cfg", "polyval_force_soft",
+  "--cfg", "chacha20_force_soft",
+  "--cfg", "poly1305_force_soft",
+  "--cfg", "curve25519_dalek_backend=\"serial\"",
+]

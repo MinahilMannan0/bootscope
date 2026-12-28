@@ -9,6 +9,7 @@ extern crate alloc;
 mod activity;
 mod allocator;
 mod ata;
+mod clipboard;
 mod console;
 mod desktop;
 mod display;
@@ -22,10 +23,13 @@ mod interrupts;
 mod keyboard;
 mod memory;
 mod mouse;
+mod net;
 mod panic_screen;
 mod pci;
+mod picture;
 mod port;
 mod power;
+mod prefs;
 mod process;
 mod rtc;
 mod serial;
@@ -69,6 +73,8 @@ const EARLY_PAUSE_SPINS: u64 = 1_000_000;
 pub static BOOTLOADER_CONFIG: BootloaderConfig = {
     let mut config = BootloaderConfig::new_default();
     config.mappings.physical_memory = Some(Mapping::Dynamic);
+    // Packing and unpacking pictures needs far more than the default 80 KiB.
+    config.kernel_stack_size = 1024 * 1024;
     config
 };
 
@@ -219,7 +225,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // 8: file system
     // 8: disk and file system - files are loaded from the data disk if one
     // is attached, otherwise we start with a fresh file system in RAM.
-    let fs = match storage::init() {
+    let mut fs = match storage::init() {
         Some((model, bytes)) => {
             log.ok(&mut console, format_args!("ATA data disk found: '{model}', {} MiB (PIO, primary slave)",
                 bytes / (1024 * 1024)));
@@ -229,8 +235,8 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
                     fs
                 }
                 None => {
-                    let fs = fs::RamFs::new();
-                    let saved = storage::save(&fs).is_ok();
+                    let mut fs = fs::RamFs::new();
+                    let saved = storage::save(&mut fs).is_ok();
                     log.ok(&mut console, format_args!("Empty disk formatted with BSFS ({})",
                         if saved { "saved" } else { "write failed" }));
                     fs
@@ -242,6 +248,7 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
             fs::RamFs::new()
         }
     };
+    fs.ensure_home();
     let mut shell = Shell::new(fs);
 
     // 9: scheduler with two background tasks
