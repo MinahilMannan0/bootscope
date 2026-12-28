@@ -4,7 +4,7 @@
 It is a real kernel: it boots in the QEMU emulator, talks directly to the (emulated) hardware, and
 draws its own desktop with windows and apps. It is not a simulation and not a normal Windows program.
 
-Version: **1.0.0** · Website: [`docs/index.html`](docs/index.html) (GitHub Pages ready)
+Version: **2.0.0** · Website: [`docs/index.html`](docs/index.html) (GitHub Pages ready)
 
 ![BootScope desktop](docs/screenshots/desktop.png)
 
@@ -12,19 +12,22 @@ Version: **1.0.0** · Website: [`docs/index.html`](docs/index.html) (GitHub Page
 
 | Area | What BootScope does |
 |---|---|
-| Boot | Boots from a BIOS disk image via the `bootloader` crate; splash screen with a progress bar over 16 steps |
+| Boot | Boots from a BIOS disk image via the `bootloader` crate; splash screen with a progress bar over 18 steps |
 | CPU set-up | Own GDT with kernel and user segments; TSS with a separate double-fault stack and RSP0 for ring 3 |
 | Interrupts | IDT with CPU-exception handlers; 8259 PIC; PIT timer at 100 Hz; keyboard (IRQ 1) and mouse (IRQ 12) |
 | Paging | Frame allocator over the memory map, page-table mapper, `vm` page-table walks and a map/unmap demo |
-| Heap | Kernel heap of up to 96 MiB (`Vec`, `String`, `Box`) |
+| Memory on demand | User programs reserve memory with a system call and get pages only when they touch them; pages not used lately move to 8 MiB of swap on the disk (clock algorithm) |
+| Heap | Kernel heap of up to 256 MiB (`Vec`, `String`, `Box`) |
 | Preemptive threads | Timer interrupt saves all registers and switches threads round-robin every 10 ms; sleep, yield, kill |
 | User mode | Ring-3 processes with their own level-4 page table; `int 0x80` system calls; faulting programs are killed, not the kernel |
-| Disk | ATA PIO driver for a second disk image |
-| File system | Folders (`mkdir`, `cd`, `pwd`, `tree`), relative paths, saved to disk in the BSFS format after every change |
+| Disk | ATA PIO driver for a second disk image (64 MiB) |
+| File system | Folders (`mkdir`, `cd`, `pwd`, `tree`), copy, move, rename, trash, search; the BSFS format on disk never overwrites the last good state, so a power failure cannot destroy files |
+| Internet | virtio network card driver, IPv4, TCP, UDP, DHCP, DNS, ping (smoltcp), HTTP, HTTPS with certificate checks (rustls) |
+| Web browser | Own HTML parser and page layout; tabs, bookmarks, history, forms, tables, PNG and JPEG pictures, find, downloads. No JavaScript or CSS layout |
 | Graphics | virtio-gpu driver with a hardware pointer, anti-aliased fonts and shapes, only changed areas are redrawn |
-| Desktop | Dock, launcher with search (Ctrl+Space), snapping, resizing, dark and light mode, accents, wallpapers, notifications |
-| Apps | Learn, Activity, Terminal, Files, Editor, Paint, Monitor, Calculator, Snake, Settings |
-| Shell | 40+ commands, Up/Down history, prompt shows the current folder |
+| Desktop | Dock, launcher with search (Ctrl+Space), snapping, resizing, dark and light mode, accents, wallpapers (also your own picture), notifications, right-click menus, one clipboard for all apps |
+| Apps | Learn, Activity, Terminal, Files, Editor, Paint, Internet, Monitor, Memory, Calculator, Snake, Settings |
+| Shell | 55+ commands, line editing with the arrow keys, Tab completion, history, copy and paste, prompt shows the current folder |
 | Host link | Serial port (COM1) carries the screen text to the host and `@` commands from it |
 | AI copilot | `ask <question>`: Claude (on the host) runs shell commands and reads the kernel source to answer |
 | Dashboard | Browser control room: live screen, keyboard and mouse, serial log, demo buttons, copilot chat |
@@ -37,8 +40,10 @@ Version: **1.0.0** · Website: [`docs/index.html`](docs/index.html) (GitHub Page
 | General | `help`, `about`, `version`, `echo <text>`, `clear`, `history`, `desktop`, `ask <question>` |
 | System | `info`, `mem`, `time`, `uptime`, `integrity` (`integrity simulate`), `irq`, `trap`, `crash yes`, `crash stack` |
 | Memory | `vm`, `vm <hex address>`, `vm demo` |
-| Threads and processes | `threads`, `thread start <counter/primes/hog/heartbeat>`, `thread kill <id>`, `progs`, `run <hello/count/spin/evil/priv>` |
-| Files | `ls [dir]`, `tree`, `cd <dir>`, `pwd`, `mkdir <dir>`, `cat <file>`, `touch <file>`, `write <file> <text>`, `append <file> <text>`, `rm <path>`, `disk` |
+| Threads and processes | `threads`, `thread start <counter/primes/hog/heartbeat>`, `thread kill <id>`, `progs`, `run <hello/count/spin/evil/priv/grow/hungry/greedy/overflow>` |
+| Files | `ls [dir]`, `tree`, `cd <dir>`, `pwd`, `mkdir <dir>`, `cat <file>`, `touch <file>`, `write <file> <text>`, `append <file> <text>`, `rm <path>`, `cp`, `mv`, `trash`, `find`, `grep`, `head`, `tail`, `wc`, `hexdump`, `du`, `df`, `disk` |
+| Internet | `ip`, `ping <host>`, `dns <name>`, `fetch <address>`, `download <address> [file]` |
+| Tools | `calc <formula>`, `cal`, `free`, `open <app or file>`, `screenshot` |
 | Cooperative tasks | `ps`, `spawn <primes/clock/cursor>`, `kill <pid>` |
 | Power | `reboot`, `shutdown` |
 
@@ -85,7 +90,10 @@ happen. **Activity** shows which thread has the CPU and lists what the kernel do
 | Drag a title bar; to the top, left or right edge | Move; maximize or fill half the screen |
 | Double-click a title bar | Maximize and back |
 | Drag the bottom right corner | Resize |
-| Ctrl+Tab, Ctrl+W, Ctrl+S | Next window, close window, save in the Editor |
+| Right-click | A menu with everything you can do there |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste: text, files and pictures, also from one app to another |
+| Ctrl+Z, Ctrl+Y, Ctrl+F, Ctrl+A | Undo, redo, find, select all |
+| Ctrl+Tab, Ctrl+W, Ctrl+S | Next window, close window, save |
 | Sun or moon at the top right | Light or dark mode |
 | F12 | Full-screen text mode (`desktop` returns) |
 
@@ -114,7 +122,7 @@ Inside BootScope type for example `ask why was evil killed?`. The copilot (Claud
 
 ```
 cargo run -- --boot-test          # boots headless, waits for the shell
-python3 tools/test_features.py    # 26 checks: paging, threads, user mode, desktop, disk...
+python3 tools/test_features.py    # 46 checks: paging, swap, threads, user mode, disk, internet, desktop...
 ```
 
 GitHub Actions runs both on every push.
@@ -134,6 +142,8 @@ thread start hog
 threads
 run hello
 run evil
+run hungry
+ping 10.0.2.2
 mkdir labs
 tree
 desktop
@@ -151,6 +161,10 @@ crash stack
 | `kernel/src/allocator.rs` | Kernel heap |
 | `kernel/src/thread.rs` | Preemptive threads and the context switch |
 | `kernel/src/process.rs` | User processes, address spaces, system calls, demo programs |
+| `kernel/src/pager.rs` | Memory on demand, page replacement and swap |
+| `kernel/src/net/`, `virtio/net.rs` | Network card driver, internet protocols, HTTP and HTTPS |
+| `kernel/src/html.rs`, `desktop/page.rs` | HTML parser; layout and drawing of web pages |
+| `kernel/src/picture.rs`, `clipboard.rs`, `prefs.rs`, `calc.rs` | PNG and JPEG, clipboard, saved settings, formulas |
 | `kernel/src/ata.rs` | ATA PIO disk driver |
 | `kernel/src/fs.rs` | File system with folders and the BSFS disk format |
 | `kernel/src/storage.rs` | Loading and saving the file system |
@@ -162,7 +176,7 @@ crash stack
 | `kernel/src/mouse.rs` | PS/2 mouse (used when there is no virtio pointer) |
 | `kernel/src/serial.rs` | COM1 serial port |
 | `kernel/src/hostlink.rs` | `@` commands from the host (mouse, copilot) |
-| `kernel/src/shell.rs`, `shell_ext.rs` | Shell and commands |
+| `kernel/src/shell.rs`, `shell_ext.rs`, `shell_tools.rs` | Shell and commands |
 | `kernel/src/console.rs`, `statusbar.rs`, `panic_screen.rs` | Text console, status bar, panic screen |
 | `kernel/src/keyboard.rs` | Scancodes to keys (arrows, Ctrl, Caps Lock, F12) |
 | `kernel/src/task.rs` | Cooperative tasks |
@@ -182,10 +196,11 @@ crash stack
 ## Third-party material
 
 Fonts: Inter and JetBrains Mono (SIL Open Font License). Icons: Lucide (ISC). The licences are in
-`kernel/assets/licenses/`. `tools/assets/build_assets.py` converts them for the kernel.
+`kernel/assets/licenses/`. The kernel uses open-source Rust crates for the network protocols (`smoltcp`),
+encryption (`rustls`, RustCrypto), and unpacking pictures (`miniz_oxide`, `zune-jpeg`); see `kernel/Cargo.toml`. `tools/assets/build_assets.py` converts them for the kernel.
 
 ## Not implemented
 
-Networking, USB, SMP (multiple CPU cores), loading programs from disk files (user programs are
+JavaScript and CSS layout in the browser, sound, USB, SMP (multiple CPU cores), loading programs from disk files (user programs are
 built into the kernel), a FAT file system (BootScope uses its own simple format), real Secure Boot.
 See [PROGRESS.md](PROGRESS.md).

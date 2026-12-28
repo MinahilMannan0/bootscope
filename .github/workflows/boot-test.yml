@@ -19,7 +19,7 @@ jobs:
         run: cargo build
       - name: Boot in QEMU and wait for the shell
         run: cargo run -- --boot-test
-      - name: Feature tests (paging, threads, user mode, disk, desktop)
+      - name: Feature tests (paging, swap, threads, user mode, disk, internet, desktop)
         run: python3 tools/test_features.py --screenshots test-screenshots
       - name: Keep the screenshots
         if: always()
