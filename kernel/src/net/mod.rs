@@ -469,7 +469,7 @@ fn ping(host: &str, wait: &mut Wait) -> Result<String, String> {
         }
         if answered {
             times.push(micros() - sent);
-            text += &format!("  answer {seq_no} after {} ms\n", tenths(micros() - sent));
+            text += &format!("  answer {seq_no} after {} ms\n", millis(micros() - sent));
         } else {
             text += &format!("  no answer to message {seq_no}\n");
             if seq_no == 2 && times.is_empty() {
@@ -485,7 +485,7 @@ fn ping(host: &str, wait: &mut Wait) -> Result<String, String> {
         for port in [443, 80] {
             let start = micros();
             if let Ok(link) = link::Link::open(host, port, false, wait) {
-                text += &format!("  but it accepts a web connection, after {} ms\n", tenths(micros() - start));
+                text += &format!("  but it accepts a web connection, after {} ms\n", millis(micros() - start));
                 drop(link);
                 return Ok(text);
             }
@@ -493,10 +493,10 @@ fn ping(host: &str, wait: &mut Wait) -> Result<String, String> {
         return Err(format!("{text}It cannot be reached."));
     }
     let sum: u64 = times.iter().sum();
-    text += &format!("{} answers, {} ms on average", times.len(), tenths(sum / times.len() as u64));
+    text += &format!("{} answers, {} ms on average", times.len(), millis(sum / times.len() as u64));
     Ok(text)
 }
 
-fn tenths(us: u64) -> String {
-    format!("{}.{}", us / 1000, us / 100 % 10)
+fn millis(us: u64) -> String {
+    format!("{}.{:02}", us / 1000, us / 10 % 100)
 }

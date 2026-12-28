@@ -4,6 +4,7 @@ mod activity;
 mod calculator;
 mod editor;
 mod files;
+mod internet;
 mod learn;
 mod monitor;
 mod paint;
@@ -22,7 +23,8 @@ pub fn create(id: AppId) -> Box<dyn App> {
         AppId::Files => Box::new(files::Files::new()),
         AppId::Editor => Box::new(editor::Editor::new()),
         AppId::Paint => Box::new(paint::Paint::new()),
-        AppId::Internet | AppId::Memory => Box::new(snake::Snake::new()),
+        AppId::Internet => Box::new(internet::Internet::new()),
+        AppId::Memory => Box::new(snake::Snake::new()),
         AppId::Monitor => Box::new(monitor::Monitor::new()),
         AppId::Calculator => Box::new(calculator::Calculator::new()),
         AppId::Snake => Box::new(snake::Snake::new()),

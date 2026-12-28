@@ -156,6 +156,11 @@ impl Font {
 
     fn glyph(self, ch: char) -> Glyph {
         let f = &FONTS[self as usize];
+        // Plain letters stand at the start of the table, in order.
+        if (' '..='~').contains(&ch) && self != Font::Clock {
+            let entry = f.table + (ch as usize - 32) * GLYPH_SIZE;
+            return Glyph { advance: u16_at(FONT_DATA, entry + 4) as i32, entry };
+        }
         let (mut lo, mut hi) = (0, f.count);
         let mut found = None;
         while lo < hi {
@@ -178,6 +183,11 @@ impl Font {
             None if ch != '?' && self != Font::Clock => self.glyph('?'),
             None => Glyph { advance: 0, entry: f.table },
         }
+    }
+
+    /// Width in 1/64 pixels. Adding these up gives no rounding errors.
+    pub fn advance(self, s: &str) -> i32 {
+        s.chars().map(|c| self.glyph(c).advance).sum()
     }
 
     /// Width of `s` in pixels.

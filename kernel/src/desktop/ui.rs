@@ -59,6 +59,11 @@ impl<'a> Ui<'a> {
             self.hits.push(Hit { area, id, pointer });
         }
     }
+    /// Is the pointer over the area with this number (drawn before)?
+    pub fn over(&self, id: u32) -> bool {
+        self.mouse.is_some_and(|(x, y)| self.hits.iter().rev().find(|h| h.area.has(x, y)).is_some_and(|h| h.id == id))
+    }
+
     pub fn hit(&mut self, area: Rect, id: u32) {
         self.hit_as(area, id, Pointer::Hand);
     }

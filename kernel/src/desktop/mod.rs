@@ -15,6 +15,7 @@
 
 mod apps;
 mod overlay;
+mod page;
 mod ui;
 
 use crate::activity;

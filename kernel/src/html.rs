@@ -35,6 +35,8 @@ pub struct Document {
     pub title: String,
     pub base: Option<String>,
     pub scripts: usize,
+    /// The page asks to go on to another address by itself.
+    pub refresh: Option<String>,
 }
 
 /// Marks that have no content and no end.
@@ -69,7 +71,7 @@ fn is_wall(tag: &str) -> bool {
 }
 
 pub fn parse(html: &str) -> Document {
-    let mut doc = Document { nodes: vec![Node::default()], title: String::new(), base: None, scripts: 0 };
+    let mut doc = Document { nodes: vec![Node::default()], title: String::new(), base: None, scripts: 0, refresh: None };
     let mut open: Vec<usize> = vec![0];
     let bytes = html.as_bytes();
     let mut at = 0;
@@ -129,6 +131,14 @@ pub fn parse(html: &str) -> Document {
         }
         if tag == "base" && doc.base.is_none() {
             doc.base = attr_of(&attrs, "href").map(String::from);
+        }
+        if tag == "meta" && attr_of(&attrs, "http-equiv").is_some_and(|e| e.eq_ignore_ascii_case("refresh")) {
+            // content="0; url=/next-page"
+            let (delay, to) = attr_of(&attrs, "content").and_then(|c| c.split_once(';')).unwrap_or(("99", ""));
+            let to = to.trim().get(4..).unwrap_or("").trim_matches(['\'', '"']);
+            if delay.trim().parse::<u32>().is_ok_and(|d| d <= 3) && !to.is_empty() {
+                doc.refresh = Some(String::from(to));
+            }
         }
         if matches!(tag.as_str(), "html" | "head" | "meta" | "link" | "base" | "noscript") {
             continue; // nothing to show, but what is inside counts
@@ -222,7 +232,7 @@ fn read_attrs(html: &str, mut at: usize) -> (Vec<(String, String)>, usize) {
         // We keep only what we understand; pages carry thousands of others.
         if matches!(name.as_str(), "href" | "src" | "data-src" | "alt" | "width" | "height" | "id" | "name" | "value" | "type" | "action" | "method"
             | "colspan" | "rowspan" | "class" | "style" | "hidden" | "role" | "checked" | "selected" | "start" | "align" | "border"
-            | "placeholder" | "content" | "title" | "aria-hidden" | "alttext" | "disabled")
+            | "placeholder" | "content" | "title" | "aria-hidden" | "alttext" | "disabled" | "http-equiv")
         {
             out.push((name, value));
         }
