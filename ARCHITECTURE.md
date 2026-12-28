@@ -9,8 +9,9 @@ flowchart LR
     C --> D[Console +<br/>status bar]
     D --> E[Interrupts<br/>IDT, PIC, PIT]
     E --> F[Clock, memory map,<br/>heap, integrity]
-    F --> G[File system +<br/>scheduler]
-    G --> H[Keyboard + shell<br/>command prompt]
+    F --> G[Paging, user mode,<br/>disk + file system]
+    G --> H[Threads, keyboard,<br/>pointer, shell]
+    H --> I[Desktop]
 ```
 
 | Stage | Whose code | What happens |
@@ -21,24 +22,32 @@ flowchart LR
 
 BootScope does **not** implement firmware or bootloader functionality; it starts at `kernel_main`.
 
-### Kernel boot steps (as shown on screen)
+### Kernel boot steps (as printed by v1.0, with a data disk)
 
-1. Bootloader handoff successful (bootloader API version)
+1. Bootloader handoff successful
 2. Console initialized (framebuffer size)
-3. Interrupts enabled (IDT loaded, PIC remapped, timer at 100 Hz)
+3. Interrupts enabled (GDT/TSS and IDT loaded, PIC remapped, timer at 100 Hz)
 4. Real-time clock read
-5. Memory map received (regions, usable RAM)
+5. Memory map received
 6. Heap allocator ready
-7. Kernel image measured (educational integrity demo)
-8. RAM file system mounted
-9. Scheduler started (background tasks)
-10. Keyboard ready (interrupt-driven)
-11. Command shell ready
+7. Paging ready (frame allocator and page-table mapper)
+8. User mode ready (ring 3, `int 0x80`)
+9. Kernel image measured (educational integrity demo)
+10. Data disk found
+11. File system loaded from disk (or the empty disk formatted)
+12. Cooperative scheduler started
+13. Preemptive threads ready
+14. Keyboard and PS/2 mouse ready
+15. Pointer ready (virtio-tablet)
+16. Command shell ready, then the desktop starts
 
 Each `[ OK ]` line is printed only after its step has actually succeeded. If the heap cannot be
 created, a `[FAIL]` line is shown and the CPU is halted.
 
 ## 2. Components
+
+This diagram shows the core that text mode uses. Section 8 describes paging, threads, user mode,
+the disk, the graphics card and the desktop.
 
 ```mermaid
 flowchart TB
@@ -78,12 +87,12 @@ flowchart TB
 | `interrupts.rs` | IDT, exception handlers, PIC set-up, PIT at 100 Hz, keyboard handler, scancode ring buffer, tick counter |
 | `keyboard.rs` | Scancode set 1 to characters; Shift state |
 | `shell.rs` | 64-character input buffer, parsing (`command args`), 10-entry history, commands |
-| `allocator.rs` | Heap from the largest usable RAM region (max 16 MiB) using `linked_list_allocator` |
-| `fs.rs` | RAM file system (max 32 files, 24-character names, 4096 bytes per file) |
+| `allocator.rs` | Heap from the largest usable RAM region (max 96 MiB) using `linked_list_allocator` |
+| `fs.rs` | File system with folders (max 128 entries, 24-character names, 32 KiB per file), saved to disk by `storage.rs` |
 | `task.rs` | `Task` trait, round-robin `Scheduler`, `clock`, `cursor` and `primes` tasks |
 | `sysinfo.rs` | Values collected at boot (memory map, kernel address/size, display, boot time) |
 | `rtc.rs` | Reads date/time from CMOS ports `0x70`/`0x71` (BCD and 12/24-hour aware) |
-| `integrity.rs` | FNV-1a hash of the kernel image (educational) |
+| `integrity.rs` | FNV-1a hash of the kernel's code and constants (educational); `elf.rs` finds those bytes in the kernel file |
 | `power.rs` | Reboot via keyboard controller (`0xFE` to port `0x64`); QEMU power-off (`0x2000` to port `0x604`) |
 | `port.rs` | Wraps the `in` / `out` instructions; the only place raw port I/O lives |
 | `panic_screen.rs` | Shows panic message and location on screen, then halts |
@@ -94,19 +103,25 @@ flowchart TB
 |---|---|---|
 | 3 | Breakpoint (`int3`) | Counts it and returns (`trap` command) |
 | 8 | Double fault | Panic screen |
-| 13 | General protection fault | Panic screen |
-| 14 | Page fault | Panic screen with faulting address (`crash yes` command) |
-| 32 | IRQ 0, PIT timer, 100 Hz | Increments the tick counter |
+| 13 | General protection fault | In the kernel: panic screen. In a user program: only that program is stopped |
+| 14 | Page fault | In a user program: only that program is stopped. In the kernel: panic screen with faulting address (`crash yes` command) |
+| 32 | IRQ 0, PIT timer, 100 Hz | Increments the tick counter and switches threads |
 | 33 | IRQ 1, keyboard | Reads scancode from port `0x60`, pushes it into the ring buffer |
+| 37, 41, 42, 43 | PCI devices (virtio pointer) | Notes that the pointer has news |
+| 44 | IRQ 12, PS/2 mouse | Collects 3-byte packets |
+| 128 (`0x80`) | System call from a user program | Does what the program asked, or refuses |
+| 129 (`0x81`) | A thread gives up its turn | Switches threads |
 
 The 8259 PIC is remapped so that IRQ 0-15 use vectors 32-47, because vectors 0-31 are reserved for
-CPU exceptions. Only IRQ 0 and IRQ 1 are unmasked. Every hardware handler sends an
+CPU exceptions. Only the lines in use are unmasked. Every hardware handler sends an
 "end of interrupt" to the PIC.
 
 The keyboard queue is a single-producer / single-consumer ring buffer using atomics, so the interrupt
 handler never waits for a lock.
 
-## 4. Main loop
+## 4. Main loop (text mode)
+
+The desktop has its own loop in `desktop/mod.rs`: handle input, redraw what changed, sleep.
 
 ```
 loop {
@@ -127,9 +142,9 @@ Sleeping with `hlt` means the CPU is idle when nothing happens; it wakes on the 
 - The bootloader's **memory map** lists physical regions as Usable, Bootloader (kernel, page tables,
   boot info) or Reserved (firmware). `mem` prints it.
 - All physical memory is mapped at a virtual offset chosen by the bootloader.
-- The **heap** takes up to 16 MiB of the largest usable region. `mem`, `info` and the status bar show
+- The **heap** takes up to 96 MiB of the largest usable region. `mem`, `info` and the status bar show
   real allocated/free values from the allocator.
-- The kernel does not manage page tables itself.
+- Memory outside the heap is handed out in 4 KiB frames by `memory.rs` (see section 8).
 
 ## 6. Design decisions
 
@@ -138,16 +153,16 @@ Sleeping with `hlt` means the CPU is idle when nothing happens; it wakes on the 
 | `bootloader` crate instead of own bootloader | Maintained, works with current nightly Rust; writing a bootloader is outside course scope |
 | BIOS image | Simplest set-up in QEMU on Windows (no UEFI firmware files needed) |
 | Framebuffer + bitmap font instead of VGA text mode | The bootloader provides a framebuffer; VGA text mode is not available in this set-up |
-| Cooperative scheduler | Demonstrates scheduling without context switching, which needs assembly-level stack switching |
-| RAM file system | Demonstrates a file system (names, create/read/write/delete) without a disk driver |
-| Fixed limits (64-char input, 32 files, 64-entry key queue) | Prevent overflow; behaviour is predictable |
+| Two schedulers | `task.rs` (cooperative, v0.3) and `thread.rs` (preemptive, v0.5) show both kinds side by side |
+| Files kept in RAM and saved to disk after each change | Simple and fast to read; the disk copy survives a restart |
+| Fixed limits (64-char input, 128 files, 64-entry key queue) | Prevent overflow; behaviour is predictable |
 | `unsafe` only in small, commented functions | Port I/O, raw memory reads, heap init, `hlt`; everything else is safe Rust |
 
 ## 7. Safety and `unsafe`
 
-`unsafe` blocks are limited to: port I/O (`port.rs`), the `hlt` instruction, heap initialization,
-reading the kernel image for the integrity check, PIC/PIT programming, the panic screen taking over the
-framebuffer, and the deliberate fault in `crash yes`. Each has a `SAFETY:` comment explaining why it is
+`unsafe` is needed where Rust cannot check the hardware: port I/O, the GDT and interrupt set-up, heap
+initialization, page tables, switching threads, starting user programs, memory shared with the virtio
+devices, reading the kernel image, the panic screen, and the deliberate fault in `crash yes`. Most have a `SAFETY:` comment explaining why it is
 acceptable.
 
 ## 8. Subsystems added in v0.5 and v1.0

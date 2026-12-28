@@ -12,6 +12,7 @@ mod ata;
 mod console;
 mod desktop;
 mod display;
+mod elf;
 mod fs;
 mod gfx;
 mod hostlink;

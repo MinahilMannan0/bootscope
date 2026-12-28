@@ -2,9 +2,9 @@
 
 ## 1. Communication
 
-- **On screen:** an 11-step boot log where each `[ OK ]` line appears only after the step succeeded;
+- **On screen:** a 16-step boot log where each `[ OK ]` line appears only after the step succeeded;
   a live status bar; clear red error messages with usage hints; a panic screen that explains what failed.
-- **Commands explain themselves:** `help` groups 25 commands with one-line descriptions.
+- **Commands explain themselves:** `help` groups 40+ commands with one-line descriptions.
 - **Documentation:** `README.md` (setup and use), `ARCHITECTURE.md` (boot flow, components,
   interrupts, memory, with diagrams), `TESTING.md` (test cases), `PROGRESS.md` (status and limits).
 - **Honest labelling:** simulated or limited features are marked as such (e.g. "EDUCATIONAL DEMO",
@@ -22,7 +22,7 @@
 ## 3. Coding
 
 - Written in **Rust** for the bare-metal target `x86_64-unknown-none` with `#![no_std]`.
-- 15 kernel modules with clear responsibilities (see ARCHITECTURE.md).
+- About 50 kernel source files with clear responsibilities (see ARCHITECTURE.md).
 - Real low-level code: framebuffer drawing, I/O ports, interrupt descriptor table, PIC and timer
   programming, CMOS clock, keyboard scancodes, heap allocation, scheduler, file system.
 - Error handling: `Option`/`Result` instead of crashes; input limits; unknown commands handled.
@@ -36,7 +36,7 @@
 - **Bounds checks:** the input buffer (64 characters), file sizes, file names and the keyboard queue
   all have fixed limits, so long input cannot overflow memory.
 - **Boot integrity (educational demo):** the `integrity` command fingerprints the kernel image at boot
-  with FNV-1a and compares it later; `build.rs` prints the known-good hash on Windows for comparison;
+  with FNV-1a and compares it later (code and constants only, because variables change all the time); `build.rs` prints the known-good hash on Windows for comparison;
   `integrity simulate` shows that changing one bit changes the hash completely.
 - **What real systems do instead:** Secure Boot verifies cryptographic signatures (e.g. SHA-256 + RSA/ECDSA)
   in the firmware **before** the bootloader and kernel run, and a TPM records measurements. BootScope's
@@ -49,7 +49,7 @@
 
 - Source code and full commit history are hosted on GitHub:
   https://github.com/MinahilMannan0/bootscope
-- GitHub serves as off-site backup, version history from Milestone 1 to v0.4, and the place where
+- GitHub serves as off-site backup, version history from Milestone 1 to v1.0, and the place where
   the documentation is published (Markdown and diagrams render on GitHub).
 - The kernel itself needs **no** network or cloud connection to boot or run.
 
@@ -61,7 +61,8 @@ AI assistance (Claude, by Anthropic) was used throughout development:
 |---|---|
 | Choosing a toolchain that works on Windows 10 (Rust nightly, `bootloader` crate, QEMU) | Installed Rust, the Visual Studio build tools, QEMU and Git; verified versions |
 | Step-by-step instructions and explanations of each concept | Created the project, typed in the first milestones (first boot, console, keyboard, shell) |
-| Generating code for later versions (v0.2-v0.4) | Installed each version, built it, ran every test, reported errors back |
+| Generating code for v0.2-v0.4 | Installed each version, built it, ran every test, reported errors back |
+| Writing v0.5 and v1.0 (paging, threads, user mode, disk, graphics drivers, desktop, apps, automated tests) | Set the goals, tried the system on my computer, gave feedback and merged the changes |
 | Diagnosing errors (missing `.cargo/config.toml`, network error, deleted helper functions, slow boot) | Read the compiler output, applied the fixes, re-tested |
 | Drafting documentation | Reviewed and corrected it to match what I tested |
 
@@ -71,5 +72,5 @@ AI assistance (Claude, by Anthropic) was used throughout development:
 - I tested: ...
 - The part I found hardest: ...
 
-AI did not run or test the kernel; every build and test result in this project comes from my own
-machine.
+For v0.2-v0.4, every build and test was done on my own machine. From v0.5 on, the AI also built the
+kernel, ran it in QEMU and wrote and ran the automated tests (`tools/test_features.py`).

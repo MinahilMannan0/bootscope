@@ -504,7 +504,8 @@ fn cmd_help(console: &mut Console) {
             ("time / uptime", "Clock time / time since boot"),
             ("integrity", "Kernel integrity check (educational demo)"),
             ("irq", "Interrupt statistics"),
-            ("trap / crash yes|stack", "Exception demos: breakpoint / page / double fault"),
+            ("trap", "Exception demo: a breakpoint, handled"),
+            ("crash yes / stack", "Crash on purpose: page fault / double fault"),
         ]),
         ("Files", &[
             ("ls [dir] / tree", "List a directory / show all files"),
@@ -657,7 +658,7 @@ fn cmd_integrity(console: &mut Console, info: &SystemInfo, args: &str) {
         integrity::fnv1a(image)
     };
 
-    let _ = writeln!(console, "  Kernel image   : {} bytes in memory", image.len());
+    let _ = writeln!(console, "  Kernel image   : {} bytes of code and constants", image.len());
     let _ = writeln!(console, "  Hash at boot   : {boot_hash:#018x}");
     let _ = writeln!(console, "  Hash now       : {current:#018x}{}",
         if simulate { "  (one bit flipped - SIMULATED)" } else { "" });
